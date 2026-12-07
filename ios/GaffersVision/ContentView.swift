@@ -243,7 +243,7 @@ struct SummaryView: View {
             } ?? "--")
             row("Contacts", "L \(summary.contactsLeft), R \(summary.contactsRight)")
             row("Lost control", "\(summary.lostControl)")
-            row("Head down", "\(summary.headDown)")
+            row("Head down", summary.lookingDownPct.map { String(format: "%.0f%% of tracked time", $0) } ?? "--")
             row("Recenter warnings", "\(summary.recenterWarnings)")
             Divider()
             row("Processed", String(format: "%.1f fps, median %.0f ms/frame", summary.processedFps, summary.medianProcMs))

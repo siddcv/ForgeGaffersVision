@@ -46,7 +46,11 @@ struct DrillSummary: Equatable {
     var tickTocksLeft = 0, tickTocksRight = 0
     var contactsLeft = 0, contactsRight = 0
     var lostControl = 0
-    var headDown = 0  // head-down events (looking down >= headDownMinS)
+    var headDown = 0  // head-down events (looking down >= headDownMinS); the summary shows the time instead
+    // Head-down time, as develop's src/live.py player report: every moment the pitch is below
+    // headDownPitchDeg (short glances included), out of the time the head pitch was known.
+    var headTrackedS = 0.0
+    var lookingDownS = 0.0
     var recenterWarnings = 0
     var processedFps = 0.0
     var medianProcMs = 0.0
@@ -61,6 +65,11 @@ struct DrillSummary: Equatable {
     /// when a couple of tick-tocks would give a wild number.
     func averagePacePerMin(minS: Double = 0) -> Double? {
         durationS > 0 && durationS >= minS ? Double(tickTocks) / durationS * 60 : nil
+    }
+
+    /// Share of the tracked head time spent looking down, 0-100; nil if the head was never tracked.
+    var lookingDownPct: Double? {
+        headTrackedS > 0 ? 100 * lookingDownS / headTrackedS : nil
     }
 }
 
@@ -162,6 +171,7 @@ final class Processor {
     private var counts = DrillSummary(durationS: 0)
     private var lastFlash: [String: Double] = [:]
     private var headDown = false
+    private var lastPitch: (tS: Double, deg: Double?)?  // the previous drill frame's pitch, for head-down time
     private var lastTS = 0.0
     private var procMs: [Double] = []  // this drill
     private var recentProc: [Double] = []  // last 30 frames, for the status line
@@ -221,6 +231,7 @@ final class Processor {
             recenter.update(tS, bodyProblems(problems))
             if wasIn && !recenter.ready { counts.recenterWarnings += 1 }
             count(record, tUsed)
+            observeHeadPitch(record.headPitchDeg, tUsed)
             if record.ranFullFrame { counts.fullFrameRuns += 1 }
         }
         let action = flow.update(tS, problems, drillElapsedS: counting ? tUsed : nil)
@@ -231,6 +242,7 @@ final class Processor {
             counts = DrillSummary(durationS: 0)
             lastFlash = [:]
             headDown = false
+            lastPitch = nil
             procMs = []
             Sounds.drillStart()
         }
@@ -264,6 +276,17 @@ final class Processor {
             default: break
             }
         }
+    }
+
+    /// Head-down time, as observe_head_pitch in develop's src/live.py: a known pitch stands for the
+    /// time until the next drill frame; it counts as down below headDownPitchDeg.
+    private func observeHeadPitch(_ deg: Double?, _ tS: Double) {
+        if let last = lastPitch, let lastDeg = last.deg {
+            let elapsed = tS - last.tS
+            counts.headTrackedS += elapsed
+            if lastDeg < cfg.headDownPitchDeg { counts.lookingDownS += elapsed }
+        }
+        lastPitch = (tS, deg)
     }
 
     private func finishDrill() -> DrillSummary {
