@@ -34,7 +34,14 @@ class Config:
     # A contact counts as a tick-tock only if the ball crosses the midpoint between the feet and
     # the other foot makes the next contact within this time. Labelled touch gaps were 0.30-0.6 s.
     ticktock_max_arrival_s: float = 1.0
-    touch_max_gap_s: float = 0.25
+    # Longest gap between two ball detections that still counts as one track (longer: the
+    # direction is forgotten, so a turn at a foot cannot be seen). At 60 fps it rarely matters,
+    # but at lower processed frame rates one missed detection already exceeded 0.25 s. All 9
+    # tune clips, 516 labelled tick-tocks, recall / false alarms, 0.25 -> 0.4:
+    # 60 fps 89.5% / 22 -> 90.3% / 23; 30 fps 86.0% / 20 -> 89.5% / 21;
+    # 15 fps 74.4% / 14 -> 86.4% / 19; 8.6 fps 54.5% / 7 -> 70.7% / 17.
+    # 0.5 gained no recall at 30 or 60 fps and added false alarms (20261102_134948).
+    touch_max_gap_s: float = 0.4
     speed_window_s: float = 0.10
 
     # Touches per minute
@@ -46,17 +53,29 @@ class Config:
     # Lost control
     lost_distance_diam: float = 1.5
     lost_control_min_s: float = 0.5
- 
+
+    # Ball loss from touch rhythm (ball_loss.py)
+    ball_loss_baseline_s: float = 4.0  # play this long before locking a baseline pace
+    ball_loss_drop_frac: float = 0.3  # a gap is late once it exceeds baseline / (1 - drop_frac)
+    ball_loss_dip_min_s: float = 0.4  # a late gap is at least this long
+    ball_loss_pace_change_gaps: int = 3  # this many late gaps in a row is a slowdown, not a loss
+    ball_loss_min_baseline_intervals: int = 4  # intervals needed before locking a baseline
+    ball_loss_history_intervals: int = 12  # recent intervals kept; baseline is their median
+
     # Head position
-    head_down_pitch_deg: float = -20.0
-    head_up_pitch_deg: float = -15.0
+    # Provisional calibration for 20261102_134245: cropped Face Landmarker samples
+    # in manually labelled head-down intervals were lower (~4.5-10.9 deg) than
+    # sampled upright intervals (~30-34 deg). Validate with diagnose_head_pose.
+    head_down_pitch_deg: float = 12.0
     head_down_min_s: float = 1.0
+    head_pose_sample_interval_s: float = 0.10  # Face Landmarker runs at 10 Hz
  
     # Ball detection
     ball_search_after_s: float = 0.15
     ball_confidence: float = 0.15
     ball_class_id: int = 32  # COCO "sports ball"
     ball_candidates: int = 3  # boxes kept per frame, so the tracker can pick the one that fits
+    ball_nms_iou: float = 0.7  # overlap above which a lower-scoring box is dropped (Ultralytics' default)
     detector_weights: str = "yolov8n.pt"
 
     crop_imgsz: int = 320  # detector input size for the foot crop
@@ -83,6 +102,15 @@ class Config:
     # Pose
     pose_min_visibility: float = 0.5
     head_box_padding: float = 0.5
+
+    # Live framing check (live.py, the iPhone app): after START, the countdown waits until the whole
+    # player (head to toe) and the ball are inside the frame, away from its edges.
+    framing_margin_frac: float = 0.02  # keep this fraction of the frame size clear at every edge
+    # The top of the head is estimated above the highest face landmark (eyes), by this fraction
+    # of the face's width: pose has no landmark on the top of the head.
+    framing_head_top_frac: float = 0.8
+    framing_hold_s: float = 0.5  # all in frame this long before the countdown starts
+    framing_grace_s: float = 0.5  # out of frame this long before the countdown goes back to waiting
  
     # Filters
     kalman_process_noise: float = 4.0e6
