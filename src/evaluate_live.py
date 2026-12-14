@@ -30,7 +30,10 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .config import Config
-from .evaluate import SCORED_KINDS, Mark, drill_window, evaluate, in_window, load_labels
+from .drills import DrillSpec
+from .evaluate import (
+    SCORED_KINDS, Mark, drill_window, evaluate, in_window, load_labels, report_drill, scored_kinds,
+)
 
 VIDEO_SUFFIXES = (".mp4", ".mov", ".avi", ".MOV", ".MP4", ".AVI")
 
@@ -53,16 +56,17 @@ def find_video(summary: dict, clip: str, clips_dir: Path = Path("data/clips")) -
     return matches[0] if matches else None
 
 
-def marks_from_events(events: list) -> list:
+def marks_from_events(events: list, kinds: tuple = SCORED_KINDS) -> list:
     """Live summary or replay events -> the Marks evaluate() scores."""
     return [
         Mark(e["kind"], float(e["t_s"]), e.get("foot"), e.get("reported_t_s"))
         for e in events
-        if e["kind"] in SCORED_KINDS
+        if e["kind"] in kinds
     ]
 
 
-def replay_events(clip: str, video: Path | None, cfg: Config, cache_dir: Path = Path("cache")) -> list:
+def replay_events(clip: str, video: Path | None, cfg: Config, cache_dir: Path = Path("cache"),
+                  drill: DrillSpec | str | None = None) -> list:
     """Every-frame replay of the drill through the shared pipeline, in memory."""
     import numpy as np
 
@@ -80,15 +84,15 @@ def replay_events(clip: str, video: Path | None, cfg: Config, cache_dir: Path = 
         print(f"Running the models on {video} once to build {cache_path} (a few minutes)")
         build_cache(str(video), cache_path, cfg)
     cache = dict(np.load(cache_path))
-    return [asdict(event) for record in replay(cache, cfg) for event in record["events"]]
+    return [asdict(event) for record in replay(cache, cfg, drill=drill) for event in record["events"]]
 
 
 def _key_misses(results: dict, kind: str) -> set:
     return set(results.get(kind, {}).get("missed_at_s", []))
 
 
-def _key_wrong_foot(results: dict) -> set:
-    return set(results.get("touch", {}).get("wrong_foot_at_s", []))
+def _key_wrong_foot(results: dict, kind: str) -> set:
+    return set(results.get(kind, {}).get("wrong_foot_at_s", []))
 
 
 def split(live: set, replay: set) -> dict:
@@ -111,7 +115,7 @@ def split_false_alarms(live: list, replay: list, tolerance_s: float) -> dict:
     return {"both": both, "live_only": live_only, "replay_only": replay_left}
 
 
-def compare(live: dict, replay: dict) -> dict:
+def compare(live: dict, replay: dict, rep_kind: str = "touch") -> dict:
     """Per kind: which misses, false alarms and wrong feet come from live alone."""
     out = {}
     for kind in sorted(set(live) | set(replay)):
@@ -121,8 +125,8 @@ def compare(live: dict, replay: dict) -> dict:
             "false_alarms": split_false_alarms(live.get(kind, {}).get("false_alarm_at_s", []),
                                                replay.get(kind, {}).get("false_alarm_at_s", []), tolerance),
         }
-        if kind == "touch":
-            out[kind]["wrong_foot"] = split(_key_wrong_foot(live), _key_wrong_foot(replay))
+        if kind == rep_kind:
+            out[kind]["wrong_foot"] = split(_key_wrong_foot(live, kind), _key_wrong_foot(replay, kind))
     return out
 
 
@@ -132,9 +136,9 @@ def _cell(value) -> str:
     return f"{value:.2f}" if isinstance(value, float) else str(value)
 
 
-def print_side_by_side(live: dict, replay: dict | None) -> None:
+def print_side_by_side(live: dict, replay: dict | None, kinds: tuple = SCORED_KINDS) -> None:
     rows = ("labelled", "detected", "hits", "misses", "false_alarms", "precision", "recall", "foot_accuracy")
-    for kind in SCORED_KINDS:
+    for kind in kinds:
         if kind not in live and not (replay and kind in replay):
             continue
         print(f"\n{kind}" + ("" if replay is None else f"{'live':>12}{'replay':>12}"))
@@ -174,18 +178,21 @@ def main() -> None:
         raise SystemExit(f"No labels at {labels_path}. Label the recording first: "
                          f"python -m src.label_clip <path to {clip}.mp4>")
 
+    spec = report_drill(summary, clip, Path(args.manifest))
+    kinds = scored_kinds(spec)
     start_s, end_s = drill_window(Path(args.manifest), clip)
-    labels = in_window(load_labels(labels_path), start_s, end_s)
-    live = evaluate(labels, in_window(marks_from_events(report["events"]), start_s, end_s), cfg)
+    labels = in_window(load_labels(labels_path, kinds), start_s, end_s)
+    live = evaluate(labels, in_window(marks_from_events(report["events"], kinds), start_s, end_s), cfg, spec)
     replay = None
     if not args.no_replay:
-        events = replay_events(clip, find_video(summary, clip), cfg)
-        replay = evaluate(labels, in_window(marks_from_events(events), start_s, end_s), cfg)
+        events = replay_events(clip, find_video(summary, clip), cfg, drill=spec)
+        replay = evaluate(labels, in_window(marks_from_events(events, kinds), start_s, end_s), cfg, spec)
 
     drill_s = summary.get("drill_s") or 0
     processed = summary.get("frames_processed") or 0
     output = {
         "drill": summary_path.stem,
+        "drill_type": spec.name,
         "clip": clip,
         "labels": str(labels_path),
         "drill_window_s": [start_s, end_s],
@@ -195,7 +202,7 @@ def main() -> None:
         },
         "live": live,
         "replay": replay,
-        "comparison": compare(live, replay) if replay is not None else None,
+        "comparison": compare(live, replay, spec.rep_kind) if replay is not None else None,
     }
     out_path = summary_path.with_name(f"{summary_path.stem}.evaluation.json")
     out_path.write_text(json.dumps(output, indent=2))
@@ -204,7 +211,7 @@ def main() -> None:
     if output["live_processing"]["fps"] is not None:
         lag = (summary.get("feedback_lag_ms") or {}).get("median")
         print(f"Live processed {output['live_processing']['fps']} fps, median lag {lag} ms")
-    print_side_by_side(live, replay)
+    print_side_by_side(live, replay, kinds)
     if output["comparison"] is not None:
         print_comparison(output["comparison"])
     print(f"\nSaved {out_path}")

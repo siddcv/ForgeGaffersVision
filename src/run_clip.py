@@ -1,6 +1,8 @@
 """Clip -> cache -> streaming replay -> report and overlay.
 
-Usage: python -m src.run_clip path/to/clip.mp4 [--stride 2] [--refresh] [--no-overlay]
+Usage: python -m src.run_clip path/to/clip.mp4 [--stride 2] [--refresh] [--no-overlay] [--drill-type tick_tock]
+
+The drill comes from --drill-type, else the clip's `drill` column in data/manifest.csv, else tick_tock.
 """
 import argparse
 import json
@@ -11,6 +13,9 @@ import cv2
 import numpy as np
 
 from . import ball as ball_module
+from . import drills
+from .drills import DrillSpec
+from .manifest import drill_for_clip, plural
 from .config import Config
 from .face_pose import open_head_pitch_sampler
 from .metrics import count_lost_control
@@ -87,9 +92,9 @@ def face_pitch(value) -> float | None:
     return float(value) if np.isfinite(value) else None
 
 
-def replay(cache, cfg: Config, stride: int = 1) -> list:
+def replay(cache, cfg: Config, stride: int = 1, drill: DrillSpec | str | None = None) -> list:
     """Feed cached model outputs through the same per-frame logic the phone will run."""
-    pipeline = FramePipeline(cfg)
+    pipeline = FramePipeline(cfg, drill)
     crop_balls, full_balls = cache["crop_balls"], cache["full_balls"]
     if crop_balls.ndim == 2:  # caches written before candidates were kept
         crop_balls, full_balls = crop_balls[:, None, :], full_balls[:, None, :]
@@ -113,32 +118,33 @@ def replay(cache, cfg: Config, stride: int = 1) -> list:
     return records
 
 
-def touches_per_minute_summary(records: list, touches: list, cfg: Config) -> dict:
+def reps_per_minute_summary(records: list, reps: list, goal: int) -> dict:
     """Average rate over the drill, best full minute, and the goal.
 
-    The drill is taken as first to last touch, since warm-up and walking to the phone
-    have no touches. best_minute stays None on a drill shorter than a minute.
+    The drill is taken as first to last rep, since warm-up and walking to the phone
+    have none. best_minute stays None on a drill shorter than a minute.
     """
-    times = sorted(e.t_s for e in touches)
+    times = sorted(e.t_s for e in reps)
     span_s = times[-1] - times[0] if len(times) > 1 else 0.0
-    rates = [r["touch_rate"] for r in records if r.get("touch_rate")]
+    rates = [r["rep_rate"] for r in records if r.get("rep_rate")]
     full = [r.last_minute for r in rates if r.minute_complete]
     paces = [r.pace_per_min for r in rates if r.pace_per_min is not None]
     best = max(full) if full else None
     return {
-        "goal": cfg.touches_per_minute_goal,
+        "goal": goal,
         "touches": len(times),
         "drill_s": round(span_s, 2),
         "average": round((len(times) - 1) / span_s * 60, 1) if span_s else None,
         "best_minute": best,
         "peak_pace": round(max(paces), 1) if paces else None,
-        "goal_met": None if best is None else best >= cfg.touches_per_minute_goal,
+        "goal_met": None if best is None else best >= goal,
     }
 
 
-def summarize(records: list, cache, cfg: Config) -> dict:
+def summarize(records: list, cache, cfg: Config, drill: DrillSpec | str | None = None) -> dict:
+    spec = drill if isinstance(drill, DrillSpec) else drills.get(drill)
     events = [event for record in records for event in record["events"]]
-    touches = [e for e in events if e.kind == "touch"]
+    reps = [e for e in events if e.kind == spec.rep_kind]
     speeds = {
         foot: [e.value for e in events if e.kind == "speed" and e.foot == foot]
         for foot in ("left", "right")
@@ -146,7 +152,12 @@ def summarize(records: list, cache, cfg: Config) -> dict:
     indices = [record["index"] for record in records]
     visibility = cache["landmarks"][indices][:, LEFT_FOOT + RIGHT_FOOT, 2]
     gaps = np.diff([record["t_s"] for record in records])
-    latencies = [e.reported_t_s - e.t_s for e in touches]
+    latencies = [e.reported_t_s - e.t_s for e in reps]
+    # Per foot, each kind the drill counts; the headline (rep) kind first.
+    counts = {
+        plural(kind): {foot: sum(e.kind == kind and e.foot == foot for e in events) for foot in ("left", "right")}
+        for kind in spec.count_kinds
+    }
     return {
         "frames": len(records),
         "duration_s": records[-1]["t_s"] if records else 0.0,
@@ -158,16 +169,11 @@ def summarize(records: list, cache, cfg: Config) -> dict:
         "low_foot_visibility_pct": float(100 * np.mean(~(visibility >= cfg.pose_min_visibility))),
         "ball_found_pct": 100 * float(np.mean([r["ball"] is not None for r in records])),
         "ball_tracked_pct": 100 * float(np.mean([r["ball_xy"] is not None for r in records])),
-        "searching_pct": 100 * float(np.mean([r["searched_full_frame"] for r in records])),        # Tick-tocks: contacts that sent the ball across to the other foot.
-        "touches": {
-            "left": sum(e.foot == "left" for e in touches),
-            "right": sum(e.foot == "right" for e in touches),
-        },
-        # Every touch on the ball, including setup and recovery taps and same-foot repeats.
-        "contacts": {
-            foot: sum(e.kind == "contact" and e.foot == foot for e in events) for foot in ("left", "right")
-        },
-        "touches_per_minute": touches_per_minute_summary(records, touches, cfg),
+        "searching_pct": 100 * float(np.mean([r["searched_full_frame"] for r in records])),
+        # Tick-tock: touches (contacts that sent the ball across to the other foot), then contacts
+        # (every touch on the ball, including setup and recovery taps and same-foot repeats).
+        **counts,
+        f"{plural(spec.rep_kind)}_per_minute": reps_per_minute_summary(records, reps, getattr(cfg, spec.goal_field)),
         "mean_speed_mps": {
             foot: float(np.mean(values)) if values else None for foot, values in speeds.items()
         },
@@ -188,7 +194,7 @@ def summarize(records: list, cache, cfg: Config) -> dict:
             if "head_pitch_deg" in cache and np.isfinite(cache["head_pitch_deg"]).any()
             else None
         ),
-        "mean_touch_latency_ms": float(np.mean(latencies) * 1000) if latencies else None,
+        f"mean_{spec.rep_kind}_latency_ms": float(np.mean(latencies) * 1000) if latencies else None,
     }
 
 
@@ -222,10 +228,13 @@ def main() -> None:
     parser.add_argument("--stride", type=int, default=1, help="2 turns a 60 fps clip into 30 fps")
     parser.add_argument("--refresh", action="store_true", help="re-run the models")
     parser.add_argument("--no-overlay", action="store_true")
+    parser.add_argument("--drill-type", choices=sorted(drills.DRILLS),
+                        help="default: the clip's drill column in the manifest, else tick_tock")
     args = parser.parse_args()
 
     cfg = Config()
     stem = Path(args.clip).stem
+    spec = drills.get(args.drill_type) if args.drill_type else drill_for_clip(stem)
     cache_path = Path("cache") / f"{stem}.npz"
     rebuild = args.refresh or not cache_path.exists()
     if not rebuild:
@@ -242,18 +251,19 @@ def main() -> None:
     if len(cache["t_s"]) != expected:
         print(f"WARNING: decoded {len(cache['t_s'])} frames but ffprobe reports {expected}")
 
-    records = replay(cache, cfg, args.stride)
-    summary = summarize(records, cache, cfg)
+    print(f"Drill: {spec.name}")
+    records = replay(cache, cfg, args.stride, spec)
+    summary = summarize(records, cache, cfg, spec)
 
     out_dir = Path("output") / f"{stem}_stride{args.stride}"
     out_dir.mkdir(parents=True, exist_ok=True)
     events = [asdict(event) for record in records for event in record["events"]]
-    (out_dir / "report.json").write_text(json.dumps({"summary": summary, "events": events}, indent=2))
+    (out_dir / "report.json").write_text(json.dumps({"drill_type": spec.name, "summary": summary, "events": events}, indent=2))
     save_foot_plot(records, cache, out_dir / "feet_and_ball.png")
     if not args.no_overlay:
         from .overlay import render
 
-        render(args.clip, str(out_dir / "overlay.mp4"), records, cache["landmarks"], cfg)
+        render(args.clip, str(out_dir / "overlay.mp4"), records, cache["landmarks"], cfg, spec)
 
     print(json.dumps(summary, indent=2))
     print(f"Saved results to {out_dir}")

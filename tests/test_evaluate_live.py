@@ -82,7 +82,7 @@ def test_live_and_replay_are_compared(tmp_path, monkeypatch):
     )
     # The replay finds the touch live skipped.
     monkeypatch.setattr(evaluate_live, "replay_events",
-                        lambda clip, video, cfg: [event(1.0, "left"), event(1.42, "right"), event(1.8, "left")])
+                        lambda clip, video, cfg, drill=None: [event(1.0, "left"), event(1.42, "right"), event(1.8, "left")])
     run_main(monkeypatch, str(summary_path), "--labels", str(labels), "--manifest", str(tmp_path / "none.csv"))
     result = json.loads((tmp_path / "drill_101500.evaluation.json").read_text())
     assert result["live"]["touch"]["recall"] == pytest.approx(2 / 3)

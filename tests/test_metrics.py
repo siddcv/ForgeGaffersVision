@@ -272,11 +272,13 @@ def test_one_late_touch_then_normal_pace_is_rhythm_lost_control():
 
 
 def _feed_rhythm(kind, times):
-    """Drive _step_rhythm directly with one event of the given kind per time, alternating feet."""
-    from src.metrics import _step_rhythm
-    state, losses = initial_state(), []
+    """Drive the tick-tock's rhythm check directly with one event of the given kind per time."""
+    from src.detectors import rhythm
+    from src.drills import tick_tock
+    state, losses = rhythm.initial_state(), []
     for i, t in enumerate(times):
-        state, new = _step_rhythm(state, [Event(kind, t, t, foot=("left", "right")[i % 2])], CFG)
+        events = [Event(kind, t, t, foot=("left", "right")[i % 2])]
+        state, new = rhythm.step(state, events, tick_tock.SPEC.rhythm_kind, CFG)
         losses += new
     return losses
 
@@ -337,11 +339,16 @@ def test_step_does_not_mutate_previous_state():
 # Touches per minute
 
 def touched_at(times, cfg=CFG):
-    from src.metrics import record_touch
-    state = initial_state()
+    from src.detectors import rate
+    state = rate.initial_state()
     for t in times:
-        state = record_touch(state, t, cfg)
+        state = rate.record(state, t, cfg)
     return state
+
+
+def touch_rate(state, t_s, cfg):
+    from src.detectors import rate
+    return rate.rate(state, t_s, cfg)
 
 
 def test_no_touches_gives_no_rate():
@@ -351,7 +358,6 @@ def test_no_touches_gives_no_rate():
 
 
 def test_steady_150_per_minute_meets_the_goal_after_a_full_minute():
-    from src.metrics import touch_rate
     times = [i * 0.4 for i in range(200)]  # one touch every 0.4 s = 150 per minute
     state = touched_at([t for t in times if t <= 70.0])
     rate = touch_rate(state, 70.0, CFG)
@@ -360,14 +366,12 @@ def test_steady_150_per_minute_meets_the_goal_after_a_full_minute():
 
 
 def test_minute_is_not_complete_before_sixty_seconds():
-    from src.metrics import touch_rate
     state = touched_at([i * 0.4 for i in range(100)])  # last touch at 39.6 s
     rate = touch_rate(state, 40.0, CFG)
     assert not rate.minute_complete and rate.last_minute == 100
 
 
 def test_pace_is_withheld_for_the_first_seconds_then_uses_the_time_so_far():
-    from src.metrics import touch_rate
     state = touched_at([0.0, 0.5, 1.0, 1.5, 2.0])
     assert touch_rate(state, 2.0, CFG).pace_per_min is None  # under touch_pace_min_s
     state = touched_at([i * 0.5 for i in range(9)])  # 0 .. 4 s, 120 per minute
@@ -375,7 +379,6 @@ def test_pace_is_withheld_for_the_first_seconds_then_uses_the_time_so_far():
 
 
 def test_pace_falls_when_the_player_stops():
-    from src.metrics import touch_rate
     state = touched_at([i * 0.4 for i in range(50)])  # stops at 19.6 s
     assert touch_rate(state, 19.6, CFG).pace_per_min == pytest.approx(150, abs=6)
     assert touch_rate(state, 25.0, CFG).pace_per_min < 80
@@ -384,7 +387,7 @@ def test_pace_falls_when_the_player_stops():
 
 def test_old_touches_drop_out_of_the_window():
     state = touched_at([i * 0.4 for i in range(400)])  # 160 s of touches
-    assert len(state.recent_touch_t_s) == 150  # only the last minute is kept
+    assert len(state.recent_t_s) == 150  # only the last minute is kept
 
 
 def test_step_counts_touches_into_the_rate():
@@ -396,5 +399,5 @@ def test_step_counts_touches_into_the_rate():
         state, events = step(state, o, CFG)
         touches += len(kinds(events, "touch"))
     rate = touch_rate(state, observations[-1].t_s, CFG)
-    assert rate.last_minute == touches == len(state.recent_touch_t_s)
+    assert rate.last_minute == touches == len(state.rate.recent_t_s)
     assert rate.pace_per_min is not None

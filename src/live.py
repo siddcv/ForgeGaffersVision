@@ -1,4 +1,4 @@
-"""Live tick-tock feedback from a camera, on the laptop: the phone app's loop, in Python.
+"""Live drill feedback from a camera, on the laptop: the phone app's loop, in Python.
 
     camera -> pose -> foot crop -> ball detector (ONNX) -> FramePipeline.step -> overlay window
 
@@ -27,6 +27,7 @@ Usage:
     python -m src.live --source 1            # another camera
     python -m src.live --rotate 90 --flip    # sideways feed / undo a mirrored feed
     python -m src.live --source data/clips/tune/<session>/<clip>.mp4   # a clip, paced as if live
+    python -m src.live --drill-type tick_tock   # which drill to count (default tick_tock)
 Keys: space starts / stops a drill (same as the button), q or Esc quits (saving a running drill).
 """
 import argparse
@@ -42,6 +43,7 @@ from pathlib import Path
 import cv2
 
 from . import ball as ball_module
+from . import drills
 from .config import Config
 from .onnx_detector import OnnxBallDetector, export_onnx
 from .overlay import Hud, draw
@@ -562,8 +564,10 @@ class Drill:
     each drill, and its times are seconds from the drill's first frame, the same time base as its
     recording, so the summary can be scored against labels made on that recording."""
 
-    def __init__(self, cfg, name: str, record_path: Path | None, save_overlay: bool = False):
-        self.pipeline, self.hud = FramePipeline(cfg), Hud()
+    def __init__(self, cfg, name: str, record_path: Path | None, save_overlay: bool = False,
+                 drill_type: "drills.DrillSpec | str | None" = None):
+        self.spec = drills.get(drill_type) if not isinstance(drill_type, drills.DrillSpec) else drill_type
+        self.pipeline, self.hud = FramePipeline(cfg, self.spec), Hud(self.spec)
         self.name = name
         self.record_path = record_path
         self.overlay = OverlayRecorder(Path("output") / "live" / f"{name}_overlay.mp4") if save_overlay else None
@@ -588,7 +592,8 @@ def append_manifest_row(manifest: Path, recording: Path, summary: dict, when: da
         "clip": recording.stem,
         "session": f"{when:%Y-%m-%d}_live",
         "date": f"{when:%Y-%m-%d}",
-        "take": "tick-tock",
+        "take": drills.get(summary.get("drill_type")).title,
+        "drill": drills.get(summary.get("drill_type")).name,  # written only if the manifest has the column
         "fps": round(summary["camera_fps"]) if summary.get("camera_fps") else "",
         "resolution": f"{size[0]}x{size[1]}" if size else "",
         "orientation": summary.get("orientation") or "",
@@ -605,6 +610,7 @@ def save_drill(drill: Drill, recording: Path | None, source: "FrameSource", args
     counts = {f"{kind}_{foot}": n for (kind, foot), n in drill.hud.counts.items()}
     summary = {
         "source": args.source,
+        "drill_type": drill.spec.name,
         "recording": str(recording) if recording else None,
         "overlay_video": str(overlay) if overlay else None,
         "drill_s": round(drill.last_t, 2),
@@ -664,6 +670,8 @@ def main() -> None:
     parser.add_argument("--no-framing-check", action="store_true",
                         help="count down at START without waiting for the player and ball to be fully in frame")
     parser.add_argument("--no-window", action="store_true", help="no display, e.g. for a timing run")
+    parser.add_argument("--drill-type", choices=sorted(drills.DRILLS), default=drills.DEFAULT_DRILL,
+                        help="which drill to count")
     parser.add_argument("--max-seconds", type=float, help="stop after this long")
     args = parser.parse_args()
 
@@ -683,11 +691,12 @@ def main() -> None:
             # since labels, caches and outputs are filed by name.
             record_path = Path("data/clips/live") / f"{now:%Y-%m-%d}" / f"drill_{now:%Y%m%d_%H%M%S}.mp4"
         name = record_path.stem if record_path else f"{Path(args.source).stem if not is_camera else 'drill'}_{now:%H%M%S}"
-        return Drill(cfg, name, record_path, save_overlay=not (args.no_overlay_video or args.no_window))
+        return Drill(cfg, name, record_path, save_overlay=not (args.no_overlay_video or args.no_window),
+                     drill_type=args.drill_type)
 
     source = FrameSource(args.source, args.rotate, args.flip, args.width, args.height)
-    preview = FramePipeline(cfg)  # keeps the overlay (feet, ball) running between drills; never counts
-    preview_hud = Hud()
+    # Keeps the overlay (feet, ball) running between drills; never counts.
+    preview, preview_hud = FramePipeline(cfg, args.drill_type), Hud(args.drill_type)
     button = DrillButton()
     drill_s = args.drill_seconds if args.drill_seconds is not None else (None if autostart else DEFAULT_DRILL_S)
     flow = DrillFlow(cfg, args.countdown, drill_s or None, framing_check=not args.no_framing_check)
@@ -708,7 +717,7 @@ def main() -> None:
         nonlocal drill, preview, preview_hud
         save_drill(drill, source.stop_drill(), source, args, is_camera)
         drill = None
-        preview, preview_hud = FramePipeline(cfg), Hud()
+        preview, preview_hud = FramePipeline(cfg, args.drill_type), Hud(args.drill_type)
     last_index, last_ms, processed, recent_proc = -1, -1, 0, []
     try:
         while True:

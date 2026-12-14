@@ -27,9 +27,9 @@ def test_feet_recover_after_clip_starts_with_no_person(monkeypatch):
     seen = []
     real_step = metrics.step
 
-    def recording_step(state, observation, cfg):
+    def recording_step(state, observation, cfg, drill=None):
         seen.append(observation)
-        return real_step(state, observation, cfg)
+        return real_step(state, observation, cfg, drill)
 
     monkeypatch.setattr(metrics, "step", recording_step)
     rc.replay(_cache_with_person_missing_first(n_frames=40, missing=10), Config())

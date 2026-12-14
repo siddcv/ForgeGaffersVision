@@ -17,10 +17,24 @@ import statistics
 from dataclasses import dataclass
 from pathlib import Path
  
+from . import drills
 from .config import Config
- 
-# Label kinds and the pipeline event kinds they are scored against.
-SCORED_KINDS = ("touch", "lost_control", "reset", "head_down")
+from .drills import DrillSpec
+from .manifest import drill_for_clip
+
+# Label kinds and the pipeline event kinds they are scored against: the drill's rep, then these.
+SHARED_SCORED_KINDS = ("lost_control", "reset", "head_down")
+
+
+def _spec(drill) -> DrillSpec:
+    return drill if isinstance(drill, DrillSpec) else drills.get(drill)
+
+
+def scored_kinds(drill: DrillSpec | str | None = None) -> tuple:
+    return (_spec(drill).rep_kind,) + SHARED_SCORED_KINDS
+
+
+SCORED_KINDS = scored_kinds()  # the default drill's (tick-tock: touch)
  
  
 @dataclass(frozen=True)
@@ -32,24 +46,35 @@ class Mark:
     reported_t_s: float | None = None  # pipeline events only: when the system knew
  
  
-def load_labels(path: Path) -> list:
+def load_labels(path: Path, kinds: tuple = SCORED_KINDS) -> list:
     marks = []
     with open(path, newline="") as file:
         for row in csv.DictReader(file):
             kind = (row.get("kind") or "").strip()
-            if kind not in SCORED_KINDS or not (row.get("t_s") or "").strip():
+            if kind not in kinds or not (row.get("t_s") or "").strip():
                 continue
             foot = (row.get("foot") or "").strip() or None
             marks.append(Mark(kind, float(row["t_s"]), foot))
     return marks
  
  
-def load_detections(report_path: Path) -> list:
+def report_drill(report: dict, clip: str, manifest_path: Path = Path("data/manifest.csv")) -> DrillSpec:
+    """The drill a report was run as: its drill_type, else the manifest's, else the default.
+    Reports written before drill modules have no drill_type; they are all tick-tocks."""
+    if report.get("drill_type"):
+        return drills.get(report["drill_type"])
+    return drill_for_clip(clip, manifest_path)
+
+
+def load_detections(report_path: Path, kinds: tuple | None = None) -> list:
+    """Scored events from a run_clip report; kinds defaults to those of the report's drill."""
     report = json.loads(report_path.read_text())
+    if kinds is None:
+        kinds = scored_kinds(drills.get(report.get("drill_type")))
     return [
         Mark(e["kind"], float(e["t_s"]), e.get("foot"), e.get("reported_t_s"))
         for e in report["events"]
-        if e["kind"] in SCORED_KINDS
+        if e["kind"] in kinds
     ]
  
  
@@ -137,10 +162,14 @@ def score_kind(labels: list, detections: list, tolerance_s: float) -> dict:
     return result
  
  
-def evaluate(labels: list, detections: list, cfg: Config) -> dict:
+def evaluate(labels: list, detections: list, cfg: Config, drill: DrillSpec | str | None = None) -> dict:
+    spec = _spec(drill)
     results = {}
-    for kind in SCORED_KINDS:
-        tolerance = cfg.eval_touch_tolerance_s if kind == "touch" else cfg.eval_event_tolerance_s
+    for kind in scored_kinds(spec):
+        if kind == spec.rep_kind:
+            tolerance = getattr(cfg, spec.rep_label_tolerance_field)
+        else:
+            tolerance = cfg.eval_event_tolerance_s
         kind_labels = [m for m in labels if m.kind == kind]
         kind_detections = [m for m in detections if m.kind == kind]
         if kind_labels or kind_detections:
@@ -156,13 +185,14 @@ def _format(value) -> str:
     return f"{value:.2f}" if isinstance(value, float) else str(value)
  
  
-def print_table(results: dict) -> None:
+def print_table(results: dict, drill: DrillSpec | str | None = None) -> None:
+    rep_kind = _spec(drill).rep_kind
     columns = ("labelled", "detected", "hits", "misses", "false_alarms", "precision", "recall")
     print(f"{'kind':<14}" + "".join(f"{c:>14}" for c in columns))
     for kind, scores in results.items():
         print(f"{kind:<14}" + "".join(f"{_format(scores[c]):>14}" for c in columns))
-    if "touch" in results and "foot_accuracy" in results["touch"]:
-        print(f"\nTouch foot accuracy: {results['touch']['foot_accuracy']:.0%}")
+    if rep_kind in results and "foot_accuracy" in results[rep_kind]:
+        print(f"\n{rep_kind.capitalize()} foot accuracy: {results[rep_kind]['foot_accuracy']:.0%}")
  
  
 def clip_name(report_path: Path) -> str:
@@ -181,16 +211,18 @@ def main() -> None:
     clip = clip_name(report_path)
     labels_path = Path(args.labels) if args.labels else Path("data/labels") / f"{clip}.csv"
  
+    spec = report_drill(json.loads(report_path.read_text()), clip, Path(args.manifest))
+    kinds = scored_kinds(spec)
     start_s, end_s = drill_window(Path(args.manifest), clip)
-    labels = in_window(load_labels(labels_path), start_s, end_s)
-    detections = in_window(load_detections(report_path), start_s, end_s)
- 
-    results = evaluate(labels, detections, Config())
-    output = {"clip": clip, "drill_window_s": [start_s, end_s], "results": results}
+    labels = in_window(load_labels(labels_path, kinds), start_s, end_s)
+    detections = in_window(load_detections(report_path, kinds), start_s, end_s)
+
+    results = evaluate(labels, detections, Config(), spec)
+    output = {"clip": clip, "drill_type": spec.name, "drill_window_s": [start_s, end_s], "results": results}
     out_path = report_path.parent / "evaluation.json"
     out_path.write_text(json.dumps(output, indent=2))
  
-    print_table(results)
+    print_table(results, spec)
     print(f"Saved {out_path}")
  
  

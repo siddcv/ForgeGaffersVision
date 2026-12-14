@@ -1,7 +1,10 @@
-"""Hand-label a clip by pressing keys while it plays: touches, lost control, head down.
+"""Hand-label a clip by pressing keys while it plays: the drill's reps, lost control, head down.
 
 Usage: python -m src.label_clip data/clips/<tune|test>/<session>/<clip>.mp4 [--focus touches|lost|head|all]
-                                [--out data/labels/<clip>.csv]
+                                [--out data/labels/<clip>.csv] [--drill-type tick_tock]
+
+The drill (default: the clip's drill column in data/manifest.csv, else tick_tock) sets what l / r
+mark: its rep kind (tick-tock: touch), and the name of that pass (tick-tock: touches).
 
 Each key press is stamped with the current frame's real timestamp, read the same way as the
 pipeline (video_io.read_timestamps), so labels and detections share one time base.
@@ -15,7 +18,7 @@ erases its own labels, so it never disturbs the other passes. Run one pass at a 
 Keys
   space        play / pause                  , .    one frame back / forward
   j k          one second back / forward     [ ]    slower / faster
-  l r          touch, player's LEFT / RIGHT foot (the player's own foot, not the screen side)
+  l r          rep (tick-tock: touch), player's LEFT / RIGHT foot (the player's own foot, not the screen side)
   x y          lost control starts / control regained (also writes a reset)
   h u          head down starts / head back up
   e            erase the nearest label of this pass
@@ -30,23 +33,34 @@ from collections import OrderedDict
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from . import drills
+from .manifest import drill_for_clip, plural
+
 INTERVAL_KINDS = ("lost_control", "head_down")
 FIELDS = ("kind", "t_s", "end_s", "foot", "note")
 SPEEDS = (0.1, 0.25, 0.5, 1.0)
 ERASE_WITHIN_S = 0.25
 
-# Each pass: the label kinds it owns, its keys, and its starting playback speed.
-# Touches need slow playback; lost control and head movements are slower events.
-PASSES = {
-    "touches": ({"touch"}, "lr", 0.25),
-    "lost": ({"lost_control", "reset"}, "xy", 0.5),
-    "head": ({"head_down"}, "hu", 0.5),
-}
-PASSES["all"] = (
-    set().union(*(kinds for kinds, _, _ in PASSES.values())),
-    "".join(keys for _, keys, _ in PASSES.values()),
-    0.25,
-)
+
+
+def passes(rep_kind: str = "touch") -> dict:
+    """Each pass: the label kinds it owns, its keys, and its starting playback speed. The first
+    pass labels the drill's reps (named after them: touch -> "touches"). Reps need slow playback;
+    lost control and head movements are slower events."""
+    out = {
+        plural(rep_kind): ({rep_kind}, "lr", 0.25),
+        "lost": ({"lost_control", "reset"}, "xy", 0.5),
+        "head": ({"head_down"}, "hu", 0.5),
+    }
+    out["all"] = (
+        set().union(*(kinds for kinds, _, _ in out.values())),
+        "".join(keys for _, keys, _ in out.values()),
+        0.25,
+    )
+    return out
+
+
+PASSES = passes(drills.get().rep_kind)  # the default drill's
 
 
 @dataclass(frozen=True)
@@ -75,12 +89,16 @@ class LabelSession:
     def open_interval(self, kind: str) -> Label | None:
         return next((l for l in self.labels if l.kind == kind and l.end_s is None), None)
 
-    def touch(self, t_s: float, foot: str) -> str:
-        if any(l.kind == "touch" and l.foot == foot and abs(l.t_s - t_s) < 1e-6 for l in self.labels):
-            return f"{foot} touch already marked at {t_s:.3f} s"
+    def rep(self, t_s: float, foot: str, kind: str = "touch") -> str:
+        """Mark one of the drill's reps (tick-tock: a touch) by this foot."""
+        if any(l.kind == kind and l.foot == foot and abs(l.t_s - t_s) < 1e-6 for l in self.labels):
+            return f"{foot} {kind} already marked at {t_s:.3f} s"
         self._remember()
-        self.labels.append(Label("touch", t_s, foot=foot))
-        return f"touch {foot} at {t_s:.3f} s"
+        self.labels.append(Label(kind, t_s, foot=foot))
+        return f"{kind} {foot} at {t_s:.3f} s"
+
+    def touch(self, t_s: float, foot: str) -> str:
+        return self.rep(t_s, foot, "touch")
 
     def start(self, kind: str, t_s: float) -> str:
         name = kind.replace("_", " ")
@@ -191,21 +209,21 @@ def try_save(path: Path, labels: list) -> str | None:
         return f"NOT SAVED ({error.__class__.__name__}): close Excel / wait for OneDrive; retries on next key"
 
 
-def summarize(labels: list) -> dict:
+def summarize(labels: list, rep_kind: str = "touch") -> dict:
     """What the labels say about the drill, as a starting point for config.py thresholds."""
-    touches = sorted((l for l in labels if l.kind == "touch"), key=lambda l: l.t_s)
-    gaps = [b.t_s - a.t_s for a, b in zip(touches, touches[1:])]
-    repeats = sum(a.foot == b.foot for a, b in zip(touches, touches[1:]))
+    reps = sorted((l for l in labels if l.kind == rep_kind), key=lambda l: l.t_s)
+    gaps = [b.t_s - a.t_s for a, b in zip(reps, reps[1:])]
+    repeats = sum(a.foot == b.foot for a, b in zip(reps, reps[1:]))
 
     def durations(kind):
         return [round(l.end_s - l.t_s, 3) for l in labels if l.kind == kind and l.end_s is not None]
 
     return {
-        "touches_left": sum(l.foot == "left" for l in touches),
-        "touches_right": sum(l.foot == "right" for l in touches),
+        f"{plural(rep_kind)}_left": sum(l.foot == "left" for l in reps),
+        f"{plural(rep_kind)}_right": sum(l.foot == "right" for l in reps),
         "same_foot_repeats": repeats,
-        "touch_gap_min_s": round(min(gaps), 3) if gaps else None,
-        "touch_gap_median_s": round(statistics.median(gaps), 3) if gaps else None,
+        f"{rep_kind}_gap_min_s": round(min(gaps), 3) if gaps else None,
+        f"{rep_kind}_gap_median_s": round(statistics.median(gaps), 3) if gaps else None,
         "lost_control_durations_s": durations("lost_control"),
         "head_down_durations_s": durations("head_down"),
         "open_intervals": [l.kind for l in labels if l.kind in INTERVAL_KINDS and l.end_s is None],
@@ -287,7 +305,7 @@ def _text(image, text, origin, color=(255, 255, 255), scale=0.6):
 
 
 def draw(frame, session: LabelSession, index: int, times, speed: float, playing: bool, message: str,
-         focus: str = "all"):
+         focus: str = "all", rep_kind: str = "touch"):
     """Frame with a status panel on top and a label timeline underneath.
 
     Labels from other passes stay on the timeline, dimmed, for context.
@@ -295,7 +313,7 @@ def draw(frame, session: LabelSession, index: int, times, speed: float, playing:
     import cv2
     import numpy as np
 
-    kinds, keys, _ = PASSES[focus]
+    kinds, keys, _ = passes(rep_kind)[focus]
     image = frame.copy()
     width = image.shape[1]
     t_s, duration = float(times[index]), float(times[-1]) or 1.0
@@ -303,9 +321,9 @@ def draw(frame, session: LabelSession, index: int, times, speed: float, playing:
     _text(image, f"{t_s:7.3f} s   frame {index}/{len(times) - 1}   {state} x{speed}", (10, 24))
     _text(image, f"PASS: {focus}   keys: {' '.join(keys)}", (10, 52), (120, 255, 255))
     y = 80
-    if "touch" in kinds:
-        touches = [l for l in session.labels if l.kind == "touch"]
-        _text(image, f"touches L {sum(l.foot == 'left' for l in touches)}  R {sum(l.foot == 'right' for l in touches)}",
+    if rep_kind in kinds:
+        reps = [l for l in session.labels if l.kind == rep_kind]
+        _text(image, f"{plural(rep_kind)} L {sum(l.foot == 'left' for l in reps)}  R {sum(l.foot == 'right' for l in reps)}",
               (10, y))
         y += 28
     for kind in INTERVAL_KINDS:
@@ -315,7 +333,7 @@ def draw(frame, session: LabelSession, index: int, times, speed: float, playing:
             y += 28
     for label in session.labels:  # flash marks on the frame they were made
         if label.kind in kinds and abs(label.t_s - t_s) < 1e-6:
-            name = f"TOUCH {label.foot.upper()}" if label.kind == "touch" else label.kind.upper()
+            name = f"{rep_kind.upper()} {label.foot.upper()}" if label.kind == rep_kind else label.kind.upper()
             _text(image, name, (10, y), COLORS.get(label.foot or label.kind, (255, 255, 255)), 0.9)
             y += 34
     if message:
@@ -330,7 +348,7 @@ def draw(frame, session: LabelSession, index: int, times, speed: float, playing:
             end = label.end_s if label.end_s is not None else t_s
             color = tuple(int(c * dim) for c in COLORS[label.kind])
             cv2.rectangle(bar, (to_x(label.t_s), row), (max(to_x(end), to_x(label.t_s) + 1), row + 8), color, -1)
-        elif label.kind == "touch":
+        elif label.kind == rep_kind:
             row = 22 if label.foot == "left" else 32
             color = tuple(int(c * dim) for c in COLORS[label.foot])
             cv2.line(bar, (to_x(label.t_s), row), (to_x(label.t_s), row + 9), color, 1)
@@ -345,13 +363,20 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("clip")
-    parser.add_argument("--focus", choices=list(PASSES), default="all",
-                        help="label one kind of event per pass; all passes add to the same file")
+    parser.add_argument("--focus", default="all",
+                        help="label one kind of event per pass (tick-tock: touches, lost, head, all); "
+                             "all passes add to the same file")
+    parser.add_argument("--drill-type", choices=sorted(drills.DRILLS),
+                        help="default: the clip's drill column in data/manifest.csv, else tick_tock")
     parser.add_argument("--out", help="defaults to data/labels/<clip>.csv")
     parser.add_argument("--display-height", type=int, default=900)
     parser.add_argument("--buffer-frames", type=int, default=240, help="frames kept for instant stepping back")
     args = parser.parse_args()
 
+    spec = drills.get(args.drill_type) if args.drill_type else drill_for_clip(Path(args.clip).stem)
+    drill_passes = passes(spec.rep_kind)
+    if args.focus not in drill_passes:
+        parser.error(f"--focus must be one of {', '.join(drill_passes)} for {spec.name}")
     out = Path(args.out) if args.out else Path("data/labels") / f"{Path(args.clip).stem}.csv"
     session = LabelSession(load(out))
     times = read_timestamps(args.clip)
@@ -359,13 +384,13 @@ def main() -> None:
     window = f"label {Path(args.clip).name}"
     cv2.namedWindow(window, cv2.WINDOW_AUTOSIZE)
 
-    focus_kinds, focus_keys, start_speed = PASSES[args.focus]
+    focus_kinds, focus_keys, start_speed = drill_passes[args.focus]
     index, speed_i, playing, unsaved = 0, SPEEDS.index(start_speed), False, False
     message = f"resumed {len(session.labels)} labels from {out}" if session.labels else "space to play"
     last = len(times) - 1
     all_edits = {
-        "l": lambda t: session.touch(t, "left"),
-        "r": lambda t: session.touch(t, "right"),
+        "l": lambda t: session.rep(t, "left", spec.rep_kind),
+        "r": lambda t: session.rep(t, "right", spec.rep_kind),
         "x": lambda t: session.start("lost_control", t),
         "y": lambda t: session.end("lost_control", t),
         "h": lambda t: session.start("head_down", t),
@@ -383,7 +408,8 @@ def main() -> None:
                 last = index = max(0, index - 1)
                 playing = False
                 continue
-            cv2.imshow(window, draw(frame, session, index, times, SPEEDS[speed_i], playing, message, args.focus))
+            cv2.imshow(window, draw(frame, session, index, times, SPEEDS[speed_i], playing, message, args.focus,
+                                     spec.rep_kind))
             delay = 0
             if playing:
                 step_s = float(times[min(index + 1, last)] - times[index]) or 1 / 30
@@ -436,7 +462,7 @@ def main() -> None:
             print(f"Your labels are in {backup}; rename it to {out.name} once the file is free.")
             raise SystemExit(1)
 
-    summary = summarize(session.labels)
+    summary = summarize(session.labels, spec.rep_kind)
     print(f"Saved {len(session.labels)} labels to {out}")
     for key, value in summary.items():
         print(f"  {key}: {value}")

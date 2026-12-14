@@ -6,7 +6,7 @@ Everything after the neural networks happens here, once per frame and in this or
   3. full-frame candidates are requested only if the search switch needs them
   4. search switch chooses this frame's detection
   5. Kalman tracker update
-  6. metrics.step
+  6. metrics.step (shared detectors + this pipeline's drill)
 
 The Swift port mirrors FramePipeline.step line by line. The models stay outside: the caller passes
 landmarks and crop candidates in, plus the full-frame candidates as a list (replay, from the cache)
@@ -15,7 +15,8 @@ or a zero-argument function (live), which is called only when the search switch 
 from typing import Callable, Sequence
 
 from . import ball as ball_module
-from . import metrics
+from . import drills, metrics
+from .drills import DrillSpec
 from .filters import OneEuroFilter
 from .pose import LEFT_FOOT, RIGHT_FOOT, coarse_head_pitch_deg, visible_points
 
@@ -24,11 +25,12 @@ POSE_PITCH = object()  # step(head_pitch_deg=...) default: the rough pose-only e
 
 
 class FramePipeline:
-    def __init__(self, cfg):
+    def __init__(self, cfg, drill: str | DrillSpec | None = None):
         self.cfg = cfg
+        self.drill = drill if isinstance(drill, DrillSpec) else drills.get(drill)
         self.search = ball_module.SearchState()
         self.tracker = ball_module.BallTracker(cfg)
-        self.metrics_state = metrics.initial_state()
+        self.metrics_state = metrics.initial_state(self.drill)
         self._euro = {}
 
     def foot_crop(self, landmarks, frame_width: int, frame_height: int):
@@ -40,8 +42,9 @@ class FramePipeline:
         feet = visible_points(landmarks, LEFT_FOOT + RIGHT_FOOT, self.cfg.pose_min_visibility)
         return ball_module.foot_crop(feet, frame_width, frame_height, self.cfg, self.tracker.diameter_px)
 
-    def _smooth_points(self, indices, landmarks, t_s: float) -> tuple:
-        smoothed = []
+    def _smooth_points(self, indices, landmarks, t_s: float) -> dict:
+        """One Euro-smoothed (x, y) of each visible landmark, by landmark index."""
+        smoothed = {}
         for index in indices:
             # Written as "not >=" so a frame with no pose (NaN) is skipped too: one NaN fed to a
             # One Euro filter stays in its state and turns every later foot position into NaN.
@@ -55,8 +58,8 @@ class FramePipeline:
                         self.cfg.one_euro_min_cutoff, self.cfg.one_euro_beta, self.cfg.one_euro_d_cutoff,
                     )
                 xy.append(self._euro[key].update(t_s, float(landmarks[index, axis])))
-            smoothed.append(tuple(xy))
-        return tuple(smoothed)
+            smoothed[index] = tuple(xy)
+        return smoothed
 
     def step(
         self,
@@ -76,8 +79,9 @@ class FramePipeline:
         cfg = self.cfg
         if head_pitch_deg is POSE_PITCH:
             head_pitch_deg = coarse_head_pitch_deg(landmarks, cfg.pose_min_visibility)
-        left_foot = self._smooth_points(LEFT_FOOT, landmarks, t_s)
-        right_foot = self._smooth_points(RIGHT_FOOT, landmarks, t_s)
+        points = self._smooth_points(LEFT_FOOT + RIGHT_FOOT, landmarks, t_s)
+        left_foot = tuple(points[i] for i in LEFT_FOOT if i in points)  # heel, toe
+        right_foot = tuple(points[i] for i in RIGHT_FOOT if i in points)
         feet = left_foot + right_foot
 
         crop_det = self.tracker.choose(t_s, crop_candidates, feet)
@@ -101,11 +105,15 @@ class FramePipeline:
             left_foot=left_foot,
             right_foot=right_foot,
             head_pitch_deg=head_pitch_deg,
+            left_heel=points.get(LEFT_FOOT[0]), left_toe=points.get(LEFT_FOOT[1]),
+            right_heel=points.get(RIGHT_FOOT[0]), right_toe=points.get(RIGHT_FOOT[1]),
         )
-        self.metrics_state, events = metrics.step(self.metrics_state, observation, cfg)
+        self.metrics_state, events = metrics.step(self.metrics_state, observation, cfg, self.drill)
+        rate = metrics.rep_rate(self.metrics_state, t_s, cfg)
         return {
             "t_s": t_s, "crop": crop, "ball": detection, "ball_xy": ball_xy,
             "predicted": predicted, "searched_full_frame": searched, "ran_full_frame": ran_full_frame,
-            "events": events, "touch_rate": metrics.touch_rate(self.metrics_state, t_s, cfg),
+            # rep_rate: the drill's reps per minute; touch_rate is the same object, its older name.
+            "events": events, "rep_rate": rate, "touch_rate": rate,
             "head_pitch_deg": head_pitch_deg,
         }

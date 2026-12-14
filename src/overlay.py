@@ -1,8 +1,9 @@
-
 """Render a debug video: skeleton, ball box, search mode and live counts."""
 import cv2
 import numpy as np
 
+from . import drills
+from .drills import DrillSpec
 from .metrics import count_lost_control
 from .pose import SKELETON, head_box
 from .video_io import iter_frames
@@ -148,30 +149,31 @@ def _draw_touch_rate(image, rate, goal: int) -> None:
 
 
 FLASH_S = 0.3
+FOOT_ROWS_Y = (40, 160, 320, 360)  # per-foot count lines: headline (with mode and time), then the rest
 
 
-def _draw_flashes(image, last_reported: dict, t_s: float) -> None:
-    """Display short contact and tick-tock notifications."""
-    if t_s - last_reported["touch"] <= FLASH_S:
-        cv2.putText(
-            image, "TICK-TOCK", (20, 200),
-            cv2.FONT_HERSHEY_SIMPLEX, 1.2, GREEN, 3
-        )
+def _flash_text(spec, kind: str) -> str:
+    return spec.title.upper() if kind == spec.rep_kind else kind
 
-    if t_s - last_reported["contact"] <= FLASH_S:
-        cv2.putText(
-            image, "contact", (300, 200),
-            cv2.FONT_HERSHEY_SIMPLEX, 1.2, GRAY, 3
-        )
+
+def _draw_flashes(image, spec, last_reported: dict, t_s: float) -> None:
+    """Short notifications as each counted event is reported: the drill's rep, then the others."""
+    for i, kind in enumerate(spec.count_kinds):
+        if t_s - last_reported[kind] <= FLASH_S:
+            headline = kind == spec.rep_kind
+            cv2.putText(
+                image, _flash_text(spec, kind), (20 if headline else 300 + 280 * (i - 1), 200),
+                cv2.FONT_HERSHEY_SIMPLEX, 1.2, GREEN if headline else GRAY, 3,
+            )
 
 
 class Hud:
     """What the overlay remembers between frames: running counts, flash times, head state."""
 
-    def __init__(self):
-        self.counts = {("touch", "left"): 0, ("touch", "right"): 0,
-                       ("contact", "left"): 0, ("contact", "right"): 0}
-        self.last_reported = {"touch": float("-inf"), "contact": float("-inf")}
+    def __init__(self, drill=None):
+        self.spec = drill if isinstance(drill, DrillSpec) else drills.get(drill)
+        self.counts = {(kind, foot): 0 for kind in self.spec.count_kinds for foot in ("left", "right")}
+        self.last_reported = {kind: float("-inf") for kind in self.spec.count_kinds}
         self.head_down = False
         self.lost = {"spatial": 0, "rhythm": 0}
         self.last_lost = None
@@ -187,8 +189,8 @@ class Hud:
         self.last_lost = latest_lost_control(self.last_lost, events)
 
 
-def draw(image, record: dict, landmarks, hud: Hud, cfg, t_s: float) -> None:
-    """Draw one frame's overlay in place. Call hud.update(record["events"], t_s) first."""
+def _draw_frame(image, record: dict, landmarks, hud: Hud, head_down: bool, cfg, t_s: float) -> None:
+    spec = hud.spec
     _draw_skeleton(image, landmarks, cfg.pose_min_visibility)
     if record["crop"] is not None:
         x1, y1, x2, y2 = map(int, record["crop"])
@@ -201,165 +203,49 @@ def draw(image, record: dict, landmarks, hud: Hud, cfg, t_s: float) -> None:
         center = tuple(map(int, record["ball_xy"]))
         cv2.circle(image, center, 25, (0, 165, 255), 2)
         cv2.putText(image, "pred", (center[0] + 30, center[1]), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 165, 255), 2)
-    _draw_head(image, landmarks, hud.head_down, cfg, record.get("head_pitch_deg"))
-    _draw_flashes(image, hud.last_reported, t_s)
+    _draw_head(image, landmarks, head_down, cfg, record.get("head_pitch_deg"))
+    _draw_flashes(image, spec, hud.last_reported, t_s)
     _draw_lost(image, hud.lost, hud.last_lost, t_s)
     counts = hud.counts
     mode = "SEARCH" if record["searched_full_frame"] else "TRACK"
-    cv2.putText(
-        image, f"{mode}  tick-tock L:{counts['touch', 'left']} R:{counts['touch', 'right']}"
-        f"  t={t_s:.2f}s", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 1.0, WHITE, 2,
-    )
-    cv2.putText(
-        image, f"contacts L:{counts['contact', 'left']} R:{counts['contact', 'right']}", (20, 160),
-        cv2.FONT_HERSHEY_SIMPLEX, 1.0, GRAY, 2,
-    )
-    _draw_touch_rate(image, record.get("touch_rate"), cfg.touches_per_minute_goal)
+    for kind, y in zip(spec.count_kinds, FOOT_ROWS_Y):
+        left, right = counts[kind, "left"], counts[kind, "right"]
+        if kind == spec.rep_kind:
+            text, color = f"{mode}  {spec.title} L:{left} R:{right}  t={t_s:.2f}s", WHITE
+        else:
+            text, color = f"{kind}s L:{left} R:{right}", GRAY
+        cv2.putText(image, text, (20, y), cv2.FONT_HERSHEY_SIMPLEX, 1.0, color, 2)
+    rate = record.get("rep_rate", record.get("touch_rate"))
+    _draw_touch_rate(image, rate, getattr(cfg, spec.goal_field))
 
 
-def render(clip_path: str, out_path: str, records: list, landmarks, cfg) -> None:
+def draw(image, record: dict, landmarks, hud: Hud, cfg, t_s: float) -> None:
+    """Draw one frame's overlay in place. Call hud.update(record["events"], t_s) first."""
+    _draw_frame(image, record, landmarks, hud, hud.head_down, cfg, t_s)
+
+
+def render(clip_path: str, out_path: str, records: list, landmarks, cfg, drill=None) -> None:
+    """Write the debug video for a replayed clip. Head-down is drawn over the whole interval, from
+    its start time (offline: the debug video may use event times; live feedback cannot)."""
     by_index = {record["index"]: record for record in records}
-
     times = np.array([record["t_s"] for record in records])
     fps = 1.0 / float(np.median(np.diff(times))) if len(times) > 1 else 30.0
-
     head_intervals = get_head_down_intervals(records)
-
+    hud = Hud(drill)
     writer = None
-
-    counts = {
-        ("touch", "left"): 0,
-        ("touch", "right"): 0,
-        ("contact", "left"): 0,
-        ("contact", "right"): 0,
-    }
-
-    last_reported = {
-        "touch": float("-inf"),
-        "contact": float("-inf"),
-    }
-
-    lost = {"spatial": 0, "rhythm": 0}
-    last_lost = None
-
     try:
         for frame in iter_frames(clip_path):
             record = by_index.get(frame.index)
-
             if record is None:
                 continue
-
             image = frame.bgr.copy()
-
             if writer is None:
                 height, width = image.shape[:2]
-                writer = cv2.VideoWriter(
-                    out_path,
-                    cv2.VideoWriter_fourcc(*"mp4v"),
-                    fps,
-                    (width, height),
-                )
-
-            _draw_skeleton(
-                image,
-                landmarks[frame.index],
-                cfg.pose_min_visibility,
-            )
-
-            if record["crop"] is not None:
-                x1, y1, x2, y2 = map(int, record["crop"])
-                cv2.rectangle(
-                    image, (x1, y1), (x2, y2),
-                    (255, 255, 0), 1
-                )
-
-            if record["ball"] is not None:
-                x1, y1, x2, y2 = map(int, record["ball"][:4])
-                cv2.rectangle(
-                    image, (x1, y1), (x2, y2),
-                    (0, 165, 255), 2
-                )
-
-            elif record.get("predicted"):
-                center = tuple(map(int, record["ball_xy"]))
-
-                cv2.circle(
-                    image, center, 25,
-                    (0, 165, 255), 2
-                )
-
-                cv2.putText(
-                    image, "pred",
-                    (center[0] + 30, center[1]),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.8,
-                    (0, 165, 255),
-                    2,
-                )
-
-            # Update touch and contact counts.
-            for event in record["events"]:
-                if (event.kind, event.foot) in counts:
-                    counts[(event.kind, event.foot)] += 1
-                    last_reported[event.kind] = frame.t_s
-
-            for source, n in count_lost_control(record["events"]).items():
-                lost[source] += n
-            last_lost = latest_lost_control(last_lost, record["events"])
-
-            # Reconstruct head-down state from actual event timestamps.
-            head_down = any(
-                start <= frame.t_s <= end
-                for start, end in head_intervals
-            )
-
-            _draw_head(
-                image,
-                landmarks[frame.index],
-                head_down,
-                cfg,
-                record.get("head_pitch_deg"),
-            )
-
-            _draw_flashes(image, last_reported, frame.t_s)
-            _draw_lost(image, lost, last_lost, frame.t_s)
-
-            mode = (
-                "SEARCH"
-                if record["searched_full_frame"]
-                else "TRACK"
-            )
-
-            cv2.putText(
-                image,
-                f"{mode}  tick-tock L:{counts['touch', 'left']} "
-                f"R:{counts['touch', 'right']}  t={frame.t_s:.2f}s",
-                (20, 40),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                1.0,
-                WHITE,
-                2,
-            )
-
-            cv2.putText(
-                image,
-                f"contacts L:{counts['contact', 'left']} "
-                f"R:{counts['contact', 'right']}",
-                (20, 160),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                1.0,
-                GRAY,
-                2,
-            )
-
-            _draw_touch_rate(
-                image,
-                record.get("touch_rate"),
-                cfg.touches_per_minute_goal,
-            )
-
+                writer = cv2.VideoWriter(out_path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
+            hud.update(record["events"], frame.t_s)
+            head_down = any(start <= frame.t_s <= end for start, end in head_intervals)
+            _draw_frame(image, record, landmarks[frame.index], hud, head_down, cfg, frame.t_s)
             writer.write(image)
-
     finally:
         if writer is not None:
             writer.release()
