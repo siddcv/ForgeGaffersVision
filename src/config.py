@@ -4,8 +4,8 @@ Durations are in seconds, not frames, so they mean the same at 30 and 60 fps.
 
 One flat record for every drill, so ports and test vectors read it the same way. Shared thresholds
 (contacts, speed, lost control, rhythm, head, detection, filters) apply to every drill; a drill's own
-thresholds are fields named after it (tick-tock: ticktock_*), and its goal field is named in its
-DrillSpec (goal_field). The touch_* contact fields are the tick-tock's contact thresholds (kept under
+thresholds are fields named after it (tick-tock: ticktock_*), including its own reps-per-minute
+goal (<drill>_per_minute_goal), which its DrillSpec names in goal_field. The touch_* contact fields are the tick-tock's contact thresholds (kept under
 their original names, which ports and test vectors read); drill rules pass them, or their own fields,
 into the blocks. touch_max_gap_s (one ball track) and the touch_minute_s / touch_pace_* rate windows
 apply to every drill. Add new fields at the end of their section: the field order is the order of the
@@ -55,7 +55,7 @@ class Config:
     speed_window_s: float = 0.10
 
     # Reps per minute (each drill's rep_kind; the tick-tock's reps are touches)
-    touches_per_minute_goal: int = 150  # tick-tock goal (DrillSpec.goal_field): the target players work up to
+    ticktock_per_minute_goal: int = 150  # tick-tock's goal (its DrillSpec.goal_field): the target players work up to
     touch_minute_s: float = 60.0  # the window the goal is counted over
     touch_pace_window_s: float = 10.0  # live pace: touches in this window, scaled to a minute
     touch_pace_min_s: float = 3.0  # no pace until this long after the first touch

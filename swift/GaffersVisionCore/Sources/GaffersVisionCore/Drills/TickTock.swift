@@ -25,7 +25,7 @@ extension EventKind {
 public enum TickTock {
     public static let spec = DrillSpec(
         name: "tick_tock", title: "tick-tock", repKind: .touch, countKinds: [.touch, .contact],
-        rhythmKind: .contact, initialState: TickTockState()
+        rhythmKind: .contact, perMinuteGoal: { $0.ticktockPerMinuteGoal }, initialState: TickTockState()
     )
 }
 

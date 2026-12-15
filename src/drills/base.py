@@ -30,7 +30,7 @@ class DrillSpec:
     rep_kind: str  # the headline event: counted per foot, scored first, and the per-minute rate
     count_kinds: tuple  # event kinds counted per foot on the overlay and in reports, headline first
     rhythm_kind: str | None  # event kind the rhythm ball-loss detector times, or None for no rhythm check
-    goal_field: str  # Config field with the reps-per-minute goal
+    goal_field: str  # Config field with this drill's reps-per-minute goal (<drill>_per_minute_goal)
     initial_state: Callable[[], Any]
     step: Callable  # (state, DrillContext, cfg) -> (state, events); pure, causal
     # Hand labels and scoring (label_clip.py, evaluate.py). Shared kinds (lost_control, reset,

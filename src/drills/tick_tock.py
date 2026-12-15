@@ -131,7 +131,7 @@ SPEC = DrillSpec(
     rep_kind="touch",
     count_kinds=("touch", "contact"),
     rhythm_kind="contact",
-    goal_field="touches_per_minute_goal",
+    goal_field="ticktock_per_minute_goal",
     initial_state=initial_state,
     step=step,
 )

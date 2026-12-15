@@ -19,7 +19,7 @@ enum DrillPhase: Equatable {
     case drill(elapsedS: Double, limitS: Double?)
 }
 
-/// Chosen before START (default 30 s); a timed drill stops itself. 60 s matches the 150-in-a-minute goal.
+/// Chosen before START (default 30 s); a timed drill stops itself. 60 s matches the per-minute goal (tick-tock: 150).
 enum DrillLength: String, CaseIterable, Identifiable {
     case s30 = "30 s", s45 = "45 s", s60 = "60 s", open = "Open"
     static let standard = DrillLength.s30
@@ -57,7 +57,8 @@ struct DrillSummary: Equatable {
     var fullFrameRuns = 0
     var frames = 0
 
-    static let paceGoalPerMin = 150  // the tick-tock goal: 150 in a minute
+    // The drill's reps-per-minute goal (DrillSpec.perMinuteGoal; tick-tock: 150), set at START.
+    var paceGoalPerMin = Drills.defaultDrill.perMinuteGoal(Config())
 
     var tickTocks: Int { tickTocksLeft + tickTocksRight }
 
@@ -236,10 +237,12 @@ final class Processor {
         }
         let action = flow.update(tS, problems, drillElapsedS: counting ? tUsed : nil)
         if action == .start {  // counting starts with the next frame
-            drill = FramePipeline(cfg)
+            let pipeline = FramePipeline(cfg)
+            drill = pipeline
             drillT0 = nil
             recenter = FramingGate(ready: true)
             counts = DrillSummary(durationS: 0)
+            counts.paceGoalPerMin = pipeline.drill.perMinuteGoal(cfg)
             lastFlash = [:]
             headDown = false
             lastPitch = nil

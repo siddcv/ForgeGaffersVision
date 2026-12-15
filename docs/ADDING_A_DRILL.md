@@ -60,7 +60,8 @@ read future frames, and every threshold comes from `cfg`**. The module will be p
 
 1. **Thresholds**: add the drill's fields to `config.Config`, named `<drill>_*` (tick-tock:
    `ticktock_max_arrival_s`). Put them at the end of their section, since the field order is the order of the config in
-   `tests/vectors`. If the per-minute goal differs, add a goal field and name it in `goal_field`.
+   `tests/vectors`. Every drill has its own per-minute goal field, `<drill>_per_minute_goal`
+   (tick-tock: `ticktock_per_minute_goal`, 150), named in `goal_field`.
 2. **Module**: write `src/drills/<name>.py` with a state dataclass, `initial_state()`, `step()` and a `SPEC`:
    ```python
    SPEC = DrillSpec(

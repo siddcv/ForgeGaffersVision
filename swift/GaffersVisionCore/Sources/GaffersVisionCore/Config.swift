@@ -28,8 +28,8 @@ public struct Config: Codable, Equatable, Sendable {
     public var touchMaxGapS: Double = 0.4
     public var speedWindowS: Double = 0.10
 
-    // Touches per minute
-    public var touchesPerMinuteGoal: Int = 150
+    // Reps per minute (each drill's own goal is named by its DrillSpec.perMinuteGoal)
+    public var ticktockPerMinuteGoal: Int = 150  // the tick-tock's goal
     public var touchMinuteS: Double = 60.0
     public var touchPaceWindowS: Double = 10.0
     public var touchPaceMinS: Double = 3.0

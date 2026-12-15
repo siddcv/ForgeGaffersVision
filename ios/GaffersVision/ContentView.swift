@@ -82,10 +82,10 @@ struct ContentView: View {
                 Spacer()
                 phaseLabel
             }
-            // Pace: the drill's average so far, scaled to a minute (goal 150), shown after 3 s.
+            // Pace: the drill's average so far, scaled to a minute (goal: the drill's), shown after 3 s.
             Text(s.pacePerMin.map { String(format: "pace %.0f / min", $0) } ?? "pace --")
                 .font(.title3.bold().monospacedDigit())
-                .foregroundStyle(pace(s.pacePerMin))
+                .foregroundStyle(pace(s.pacePerMin, goal: c.paceGoalPerMin))
             Text("contacts  L \(c.contactsLeft)  R \(c.contactsRight)")
                 .font(.subheadline).foregroundStyle(s.contactFlash ? .yellow : .white.opacity(0.85))
             // Pitch is shown for the head-down calibration readings (looking ahead vs at the ball).
@@ -120,10 +120,10 @@ struct ContentView: View {
         }
     }
 
-    /// Green at or above the 150-a-minute goal.
-    private func pace(_ perMin: Double?) -> Color {
+    /// Green at or above the drill's per-minute goal (tick-tock: 150).
+    private func pace(_ perMin: Double?, goal: Int) -> Color {
         guard let perMin else { return .white.opacity(0.85) }
-        return perMin >= Double(DrillSummary.paceGoalPerMin) ? .green : .white
+        return perMin >= Double(goal) ? .green : .white
     }
 
     private func clock(_ seconds: Double) -> String {
@@ -239,7 +239,7 @@ struct SummaryView: View {
             row("Time", String(format: "%d:%02d", Int(summary.durationS) / 60, Int(summary.durationS) % 60))
             row("Tick-tocks", "\(summary.tickTocks)  (L \(summary.tickTocksLeft), R \(summary.tickTocksRight))")
             row("Pace", summary.averagePacePerMin().map {
-                String(format: "%.0f / min  (goal %ld)", $0, DrillSummary.paceGoalPerMin)
+                String(format: "%.0f / min  (goal %ld)", $0, summary.paceGoalPerMin)
             } ?? "--")
             row("Contacts", "L \(summary.contactsLeft), R \(summary.contactsRight)")
             row("Lost control", "\(summary.lostControl)")

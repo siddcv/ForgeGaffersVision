@@ -51,7 +51,7 @@ struct FlipState: DrillState {
 }
 
 let flipDrill = DrillSpec(name: "flip_test", title: "flip test", repKind: .flip, countKinds: [.flip],
-                          rhythmKind: nil, initialState: FlipState())
+                          rhythmKind: nil, perMinuteGoal: { _ in 100 }, initialState: FlipState())
 
 final class DrillTests: XCTestCase {
     // Blocks ---------------------------------------------------------------------------------------
@@ -142,6 +142,15 @@ final class DrillTests: XCTestCase {
         XCTAssertNil(Drills.get("toe_taps"))
         XCTAssertEqual(Drills.defaultDrill.repKind, .touch)
         XCTAssertEqual(FramePipeline(Config()).drill.name, "tick_tock")
+    }
+
+    func testEachDrillHasItsOwnPerMinuteGoal() {
+        var cfg = Config()
+        XCTAssertEqual(Drills.tickTock.perMinuteGoal(cfg), 150)
+        cfg.ticktockPerMinuteGoal = 120
+        XCTAssertEqual(Drills.tickTock.perMinuteGoal(cfg), 120)
+        XCTAssertEqual(FramePipeline(cfg).drill.perMinuteGoal(cfg), 120)  // as LiveEngine reads it at START
+        XCTAssertEqual(flipDrill.perMinuteGoal(cfg), 100)  // its own goal, not the tick-tock's
     }
 
     func testTickTockRulesRunOnlyForTheTickTock() throws {

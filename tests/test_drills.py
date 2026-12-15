@@ -49,7 +49,7 @@ def _flip_step(state: FlipState, ctx: DrillContext, cfg) -> tuple:
 
 FLIP = DrillSpec(
     name="flip_test", title="flip", rep_kind="flip", count_kinds=("flip",),
-    rhythm_kind="flip", goal_field="touches_per_minute_goal",
+    rhythm_kind="flip", goal_field="ticktock_per_minute_goal",
     initial_state=FlipState, step=_flip_step,
 )
 ALL_SPECS = list(drills.DRILLS.values()) + [FLIP]

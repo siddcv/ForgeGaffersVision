@@ -25,15 +25,20 @@ public struct DrillSpec: Sendable {
     public let repKind: EventKind  // the headline event: counted per foot, and the per-minute rate
     public let countKinds: [EventKind]  // kinds counted per foot, headline first
     public let rhythmKind: EventKind?  // kind the rhythm check times (Detectors/Rhythm.swift), nil for none
+    /// The drill's reps-per-minute goal, read from its own Config field (Python: DrillSpec.goal_field;
+    /// tick-tock: ticktockPerMinuteGoal).
+    public let perMinuteGoal: @Sendable (Config) -> Int
     public let initialState: any DrillState
 
     public init(name: String, title: String, repKind: EventKind, countKinds: [EventKind],
-                rhythmKind: EventKind?, initialState: any DrillState) {
+                rhythmKind: EventKind?, perMinuteGoal: @escaping @Sendable (Config) -> Int,
+                initialState: any DrillState) {
         self.name = name
         self.title = title
         self.repKind = repKind
         self.countKinds = countKinds
         self.rhythmKind = rhythmKind
+        self.perMinuteGoal = perMinuteGoal
         self.initialState = initialState
     }
 }
