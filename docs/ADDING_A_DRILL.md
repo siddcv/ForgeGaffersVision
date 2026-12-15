@@ -89,7 +89,10 @@ read future frames, and every threshold comes from `cfg`**. The module will be p
    - `evaluate.py` scores the rep kind with `eval_touch_tolerance_s` (or the field named in
      `rep_label_tolerance_field`), plus lost_control, reset and head_down.
 6. **Swift**: once the drill works on real clips, export test vectors for it (extend
-   `scripts/export_test_vectors.py`) and port the module and any new blocks.
+   `scripts/export_test_vectors.py`) and port the module to `swift/GaffersVisionCore/Sources/GaffersVisionCore/Drills/<Name>.swift`
+   (a `DrillState` with its rules, its `EventKind`s and a `DrillSpec`, registered in `Drills.all`), plus any
+   new blocks under `Blocks/`. `Drills/TickTock.swift` mirrors `drills/tick_tock.py` line by line. The app
+   picks a drill with `FramePipeline(cfg, drill: Drills.get(name)!)`.
 
 ## What to check before trusting a new drill
 Record and label clips as in `data/README.md`, tune its thresholds on the tune split only, and score the

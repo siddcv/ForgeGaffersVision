@@ -48,6 +48,7 @@ func assertEvents(_ expected: [EventJSON], _ actual: [(frame: Int?, event: Event
         }
         XCTAssertEqual(e.kind, a.event.kind.rawValue, "\(at): kind", file: file, line: line)
         XCTAssertEqual(e.foot, a.event.foot?.rawValue, "\(at): foot", file: file, line: line)
+        XCTAssertEqual(e.source, a.event.source, "\(at): source", file: file, line: line)
         assertClose(e.tS, a.event.tS, "\(at): t_s", file: file, line: line)
         assertClose(e.reportedTS, a.event.reportedTS, "\(at): reported_t_s", file: file, line: line)
         assertClose(e.value, a.event.value, "\(at): value", file: file, line: line)
@@ -82,13 +83,13 @@ final class VectorTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: vectorsDir.path), "no vectors at \(vectorsDir.path)")
     }
 
-    /// The 25 metric scenarios: Metrics.step on scripted observations.
+    /// The 27 metric scenarios: Metrics.step on scripted observations.
     func testMetricsVectors() throws {
         let dir = vectorsDir.appendingPathComponent("metrics")
         let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "json" }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
-        XCTAssertGreaterThanOrEqual(files.count, 25)
+        XCTAssertGreaterThanOrEqual(files.count, 27)
         for url in files {
             let name = url.deletingPathExtension().lastPathComponent
             let vector = try load(MetricsVector.self, url)
@@ -145,6 +146,49 @@ final class VectorTests: XCTestCase {
                 XCTAssertEqual(row.expected.searchedFullFrame, searched, "\(at): searched_full_frame")
                 XCTAssertEqual(row.expected.state.searching, state.searching, "\(at): state.searching")
                 assertClose(row.expected.state.cropMissSinceS, state.cropMissSinceS, "\(at): state.crop_miss_since_s")
+            }
+        }
+    }
+
+    /// The rhythm ball-loss detector fed beat times directly, including interrupt.
+    func testBallLossVector() throws {
+        let vector = try load(BallLossVector.self, vectorsDir.appendingPathComponent("ball_loss.json"))
+        XCTAssertGreaterThanOrEqual(vector.sequences.count, 15)
+        for (name, rows) in vector.sequences.sorted(by: { $0.key < $1.key }) {
+            var state = BallLossState()
+            for (i, row) in rows.enumerated() {
+                let at = "\(name)[\(i)] \(row.op)"
+                let events: [BallLossEvent]
+                switch row.op {
+                case "interrupt":
+                    state = BallLoss.interrupt(state)
+                    events = []
+                case "beat":
+                    (state, events) = BallLoss.step(state, row.tS!, row.reportedTS!, vector.config)
+                default:
+                    XCTFail("\(at): unknown op"); continue
+                }
+                let expected = row.expected
+                XCTAssertEqual(expected.events.count, events.count, "\(at): event count")
+                for (e, a) in zip(expected.events, events) {
+                    assertClose(e.tS, a.tS, "\(at): loss t_s")
+                    assertClose(e.reportedTS, a.reportedTS, "\(at): loss reported_t_s")
+                    assertClose(e.value, a.value, "\(at): loss value")
+                }
+                let want = expected.state
+                assertClose(want.lastTouchTS, state.lastTouchTS, "\(at): last_touch_t_s")
+                assertClose(want.startTS, state.startTS, "\(at): start_t_s")
+                assertClose(want.baselineIntervalS, state.baselineIntervalS, "\(at): baseline_interval_s")
+                assertClose(want.pendingLossTS, state.pendingLossTS, "\(at): pending_loss_t_s")
+                assertClose(want.pendingGapS, state.pendingGapS, "\(at): pending_gap_s")
+                XCTAssertEqual(want.intervals.count, state.intervals.count, "\(at): intervals count")
+                for (k, (e, a)) in zip(want.intervals, state.intervals).enumerated() {
+                    assertClose(e, a, "\(at): intervals[\(k)]")
+                }
+                XCTAssertEqual(want.lateGaps.count, state.lateGaps.count, "\(at): late_gaps count")
+                for (k, (e, a)) in zip(want.lateGaps, state.lateGaps).enumerated() {
+                    assertClose(e, a, "\(at): late_gaps[\(k)]")
+                }
             }
         }
     }

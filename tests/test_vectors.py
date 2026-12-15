@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from src import ball as ball_module
+from src import ball_loss
 from src import metrics
 from src.config import Config
 from src.filters import Kalman1D, OneEuroFilter
@@ -110,6 +111,19 @@ def test_search_step_vector():
             actual = {"needs_full_frame": needs, "detection": detection, "searched_full_frame": searched,
                       "state": asdict(state)}
             assert_close(row["expected"], plain(actual), f"{name}[{i}]")
+
+
+def test_ball_loss_vector():
+    vector = load(VECTORS / "ball_loss.json")
+    cfg = config(vector["config"])
+    for name, rows in vector["sequences"].items():
+        state = ball_loss.initial_state()
+        for i, row in enumerate(rows):
+            if row["op"] == "interrupt":
+                state, events = ball_loss.interrupt(state), []
+            else:
+                state, events = ball_loss.step(state, row["t_s"], row["reported_t_s"], cfg)
+            assert_close(row["expected"], plain({"events": events, "state": asdict(state)}), f"{name}[{i}]")
 
 
 @pytest.mark.parametrize("path", sorted((VECTORS / "pipeline").glob("*.json")), ids=lambda p: p.stem)

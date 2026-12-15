@@ -74,7 +74,7 @@ Per-frame pipeline: frame + real timestamp -> pose (MediaPipe Pose) -> ball dete
 ## Hard constraints
 - **Real-time and causal:** code in `src/` metrics and filters must never read future frames. The budget is about 33 ms per frame at 30 fps, sustained for a full drill. Offline shortcuts are for labeling and notebooks only.
 - **One code path:** recorded clips replay through the same per-frame `step(state, observation) -> (new_state, events)` logic the phone will run. No separate batch version.
-- **The metrics stay pure:** `metrics.py`, `engine.py`, `features.py`, `detectors/` and `drills/` use the standard library only, with thresholds passed in as a parameter, because they will be ported to Swift or Kotlin. The Swift port (`swift/GaffersVisionCore`) still has the tick-tock-only structure; it passes the same test vectors and has not been reorganized into blocks and drills yet.
+- **The metrics stay pure:** `metrics.py`, `engine.py`, `features.py`, `detectors/` and `drills/` use the standard library only, with thresholds passed in as a parameter, because they will be ported to Swift or Kotlin. The Swift port (`swift/GaffersVisionCore`, `swift test` runs on Windows too) mirrors the same features / detectors / blocks / drills structure and passes the same test vectors.
 - **Thresholds live in `config.py`,** never inline, with durations in seconds so they mean the same at 30 and 60 fps.
 - **Fully offline:** no cloud services or network calls in the core flow.
 - **Rules first:** no Random Forest, LSTM or ByteTrack until the rule-based baseline works and its failures are known.

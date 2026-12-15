@@ -38,6 +38,14 @@ public struct Config: Codable, Equatable, Sendable {
     public var lostDistanceDiam: Double = 1.5
     public var lostControlMinS: Double = 0.5
 
+    // Lost control from the rhythm (BallLoss.swift)
+    public var ballLossBaselineS: Double = 4.0  // play this long before locking a baseline pace
+    public var ballLossDropFrac: Double = 0.3  // a gap is late once it exceeds baseline / (1 - dropFrac)
+    public var ballLossDipMinS: Double = 0.4  // a late gap is at least this long
+    public var ballLossPaceChangeGaps: Int = 3  // this many late gaps in a row is a slowdown, not a loss
+    public var ballLossMinBaselineIntervals: Int = 4  // intervals needed before locking a baseline
+    public var ballLossHistoryIntervals: Int = 12  // recent intervals kept; the baseline is their median
+
     // Head position (Face Landmarker pitch)
     public var headDownPitchDeg: Double = 12.0  // below: looking down; at or above: up
     public var headDownMinS: Double = 1.0

@@ -12,6 +12,11 @@ struct ObservationJSON: Decodable {
     let leftFoot: [[Double]]
     let rightFoot: [[Double]]
     let headPitchDeg: Double?
+    // Named foot points (left_heel ...), absent from vectors written before they existed.
+    let leftHeel: [Double]?
+    let leftToe: [Double]?
+    let rightHeel: [Double]?
+    let rightToe: [Double]?
 
     var observation: Observation {
         Observation(
@@ -21,7 +26,11 @@ struct ObservationJSON: Decodable {
             searchedFullFrame: searchedFullFrame,
             leftFoot: leftFoot.map { Point(x: $0[0], y: $0[1]) },
             rightFoot: rightFoot.map { Point(x: $0[0], y: $0[1]) },
-            headPitchDeg: headPitchDeg
+            headPitchDeg: headPitchDeg,
+            leftHeel: leftHeel.map { Point(x: $0[0], y: $0[1]) },
+            leftToe: leftToe.map { Point(x: $0[0], y: $0[1]) },
+            rightHeel: rightHeel.map { Point(x: $0[0], y: $0[1]) },
+            rightToe: rightToe.map { Point(x: $0[0], y: $0[1]) }
         )
     }
 }
@@ -33,9 +42,10 @@ struct EventJSON: Decodable {
     let reportedTS: Double
     let foot: String?
     let value: Double?
+    let source: String?  // lost_control only: "spatial" or "rhythm"
 
     enum CodingKeys: String, CodingKey {
-        case frame, kind, tS, foot, value
+        case frame, kind, tS, foot, value, source
         case reportedTS = "reportedTS"
     }
 }
@@ -151,6 +161,56 @@ struct PipelineVector: Decodable {
 
     let config: Config
     let frames: [Frame]
+}
+
+struct BallLossVector: Decodable {
+    struct Row: Decodable {
+        struct LossJSON: Decodable {
+            let tS: Double
+            let reportedTS: Double
+            let value: Double
+
+            enum CodingKeys: String, CodingKey {
+                case tS, value
+                case reportedTS = "reportedTS"
+            }
+        }
+
+        struct State: Decodable {
+            let lastTouchTS: Double?
+            let startTS: Double?
+            let intervals: [Double]
+            let baselineIntervalS: Double?
+            let pendingLossTS: Double?
+            let pendingGapS: Double?
+            let lateGaps: [Double]
+
+            enum CodingKeys: String, CodingKey {
+                case intervals, baselineIntervalS, pendingGapS, lateGaps
+                case lastTouchTS = "lastTouchTS"
+                case startTS = "startTS"
+                case pendingLossTS = "pendingLossTS"
+            }
+        }
+
+        struct Expected: Decodable {
+            let events: [LossJSON]
+            let state: State
+        }
+
+        let op: String  // "beat" or "interrupt"
+        let tS: Double?
+        let reportedTS: Double?
+        let expected: Expected
+
+        enum CodingKeys: String, CodingKey {
+            case op, tS, expected
+            case reportedTS = "reportedTS"
+        }
+    }
+
+    let config: Config
+    let sequences: [String: [Row]]
 }
 
 func detection(_ values: [Double]) -> Detection {

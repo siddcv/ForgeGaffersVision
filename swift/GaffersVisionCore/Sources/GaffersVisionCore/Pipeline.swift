@@ -4,7 +4,7 @@
 //   3. full-frame candidates are requested only if the search switch needs them
 //   4. the search switch chooses this frame's detection
 //   5. Kalman tracker update
-//   6. Metrics.step
+//   6. Metrics.step (the always-on parts plus the selected drill's rules)
 // The app runs the models and passes their outputs in. Full-frame candidates come as a closure,
 // called only when the search switch needs them, so the full-frame detector runs only then.
 import Foundation
@@ -28,20 +28,27 @@ public struct FrameRecord: Equatable, Sendable {
     public var searchedFullFrame: Bool
     public var ranFullFrame: Bool  // the full-frame detector was asked for this frame
     public var events: [Event]
-    public var touchRate: TouchRate
+    public var touchRate: TouchRate  // reps per minute of the drill's repKind (tick-tock: tick-tocks)
     public var headPitchDeg: Double?
+
+    /// The same as touchRate, named for any drill.
+    public var repRate: RepRate { touchRate }
 }
 
 public final class FramePipeline {
     public let cfg: Config
+    public let drill: DrillSpec
     public private(set) var search = SearchState()
     public let tracker: BallTracker
-    public private(set) var metricsState = Metrics.initialState()
+    public private(set) var metricsState: EngineState
     private var euro: [Int: OneEuroFilter] = [:]  // key: landmark index * 2 + axis
 
-    public init(_ cfg: Config) {
+    /// drill: which drill's rules run (Drills.get(name)); default the tick-tock.
+    public init(_ cfg: Config, drill: DrillSpec = Drills.defaultDrill) {
         self.cfg = cfg
+        self.drill = drill
         tracker = BallTracker(cfg)
+        metricsState = Metrics.initialState(drill)
     }
 
     /// Crop for this frame's ball detector, sized from the tracked ball's diameter. The app calls
@@ -52,8 +59,9 @@ public final class FramePipeline {
                                           ballDiameterPx: tracker.diameterPx)
     }
 
-    private func smoothPoints(_ indices: [Int], _ landmarks: [Landmark], _ tS: Double) -> [Point] {
-        var smoothed: [Point] = []
+    /// The smoothed point of each visible landmark among indices.
+    private func smoothPoints(_ indices: [Int], _ landmarks: [Landmark], _ tS: Double) -> [Int: Point] {
+        var smoothed: [Int: Point] = [:]
         for index in indices {
             // Written as "not >=" so a frame with no pose (NaN) is skipped too: one NaN fed to a
             // One Euro filter stays in its state and turns every later foot position into NaN.
@@ -69,7 +77,7 @@ public final class FramePipeline {
                 euro[key] = filter
                 xy.append(filter.update(tS, values[axis]))
             }
-            smoothed.append(Point(x: xy[0], y: xy[1]))
+            smoothed[index] = Point(x: xy[0], y: xy[1])
         }
         return smoothed
     }
@@ -85,8 +93,9 @@ public final class FramePipeline {
         case .poseEstimate:
             headPitchDeg = coarseHeadPitchDeg(landmarks, cfg.poseMinVisibility)
         }
-        let leftFoot = smoothPoints(PoseIndex.leftFoot, landmarks, tS)
-        let rightFoot = smoothPoints(PoseIndex.rightFoot, landmarks, tS)
+        let points = smoothPoints(PoseIndex.leftFoot + PoseIndex.rightFoot, landmarks, tS)
+        let leftFoot = PoseIndex.leftFoot.compactMap { points[$0] }  // heel, toe
+        let rightFoot = PoseIndex.rightFoot.compactMap { points[$0] }
         let feet = leftFoot + rightFoot
 
         let cropDet = tracker.choose(tS, cropCandidates, feet: feet)
@@ -108,14 +117,16 @@ public final class FramePipeline {
             searchedFullFrame: searched,
             leftFoot: leftFoot,
             rightFoot: rightFoot,
-            headPitchDeg: headPitchDeg
+            headPitchDeg: headPitchDeg,
+            leftHeel: points[PoseIndex.leftHeel], leftToe: points[PoseIndex.leftToe],
+            rightHeel: points[PoseIndex.rightHeel], rightToe: points[PoseIndex.rightToe]
         )
         let (nextState, events) = Metrics.step(metricsState, observation, cfg)
         metricsState = nextState
         return FrameRecord(
             tS: tS, crop: crop, ball: detection, ballXY: ballXY, predicted: predicted,
             searchedFullFrame: searched, ranFullFrame: ranFullFrame, events: events,
-            touchRate: Metrics.touchRate(metricsState, tS, cfg), headPitchDeg: headPitchDeg
+            touchRate: Metrics.repRate(metricsState, tS, cfg), headPitchDeg: headPitchDeg
         )
     }
 }

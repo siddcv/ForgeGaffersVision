@@ -26,7 +26,8 @@ full frame, origin top-left. `null` means "none" (no ball, foot not visible, no 
 
 | File | Tests | Python |
 |---|---|---|
-| `metrics/*.json` (25 scenarios) | the metric rules on scripted observations | `metrics.step`, `metrics.touch_rate` |
+| `metrics/*.json` (27 scenarios) | the metric rules on scripted observations | `metrics.step`, `metrics.touch_rate` |
+| `ball_loss.json` | the rhythm lost-control detector, fed beat times directly | `ball_loss.step`, `ball_loss.interrupt` |
 | `filters.json` | One Euro and Kalman, including a 6-frame gap with `peek` / `predict` | `filters.py` |
 | `search_step.json` | the crop / full-frame search switch | `ball.needs_full_frame`, `ball.search_step` |
 | `pipeline/IMG_1710.json` | everything after the models, on 10 s of a real clip (300 frames at 30 fps) | `pipeline.FramePipeline.step` |
@@ -39,8 +40,15 @@ checks they fit together (smoothing, tracker, search switch and metrics).
   `searched_full_frame`, `left_foot` / `right_foot` (lists of `[x, y]`, heel then toe; may be
   empty), `head_pitch_deg`.
 - `expected.events`: every event in order, with the `frame` (index into `observations`) whose
-  `step` returned it, plus `kind`, `t_s`, `reported_t_s`, `foot`, `value`.
+  `step` returned it, plus `kind`, `t_s`, `reported_t_s`, `foot`, `value`, `source` (`lost_control`
+  only: `"spatial"` or `"rhythm"`, else null).
 - `expected.final_touch_rate`: `touch_rate` at the last observation's time.
+
+### `ball_loss.json`
+`sequences.<name>` is a list of rows, each sequence starting from `ball_loss.initial_state()`. A row
+is either `{"op": "beat", "t_s", "reported_t_s"}`, a call to `step(state, t_s, reported_t_s)`, or
+`{"op": "interrupt"}`. Check `expected.events` (each `t_s`, `reported_t_s`, `value`) and the whole
+new `expected.state`, including the `intervals` history and `late_gaps`.
 
 ### `filters.json`
 - `one_euro`: call `update(t_s, x)` on one filter per row; it returns `out`.

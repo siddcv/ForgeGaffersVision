@@ -15,12 +15,13 @@ from pathlib import Path
 import numpy as np
 
 from src import ball as ball_module
-from src import metrics
+from src import ball_loss, metrics
 from src.config import Config
 from src.filters import Kalman1D, OneEuroFilter
 from src.pipeline import FramePipeline
 from tests.synth import (
     DIAMETER_PX, LEFT_FOOT, RIGHT_FOOT, Y, ball_at, head, head_levels, missing, path, synth_tick_tock,
+    with_ball_away, with_hold,
 )
 
 OUT = Path("tests/vectors")
@@ -172,6 +173,11 @@ def metrics_scenarios() -> dict:
                               head([UP] * 30 + [DOWN] * 40), CFG),
         "head_hysteresis": ("single cutoff: pitch at the boundary ends the head-down state",
                             head([DOWN] * 40 + [BETWEEN]), CFG),
+        "rhythm_late_contact": ("ball held at a foot 0.5 s at 7 s, then normal pace: one rhythm lost control",
+                                with_hold(synth_tick_tock(30), at_s=7.0, hold_s=0.5), CFG),
+        "rhythm_interrupted_by_spatial": ("ball away 1 s at 7 s: spatial lost control and reset only, "
+                                          "the rhythm gap across it is not judged",
+                                          with_ball_away(synth_tick_tock(30), at_s=7.0, away_s=1.0), CFG),
     }
 
 
@@ -237,6 +243,63 @@ def search_vectors() -> dict:
     }
 
 
+# rhythm ball-loss detector ----------------------------------------------------------------------
+
+def _steady(until_s, interval_s=0.5):
+    times, t = [], interval_s
+    while t <= until_s + 1e-9:
+        times.append(round(t, 6))
+        t += interval_s
+    return times
+
+
+def ball_loss_vectors() -> dict:
+    """ball_loss.step fed beat times directly (the scenarios of tests/test_ball_loss.py)."""
+    fps = 30.0
+    steady, steady_04 = _steady(5.0), _steady(5.0, 0.4)
+    sequences = {
+        "steady_play": (_steady(12.0), (0.0,)),
+        "brief_gap_then_recover": (steady + [6.2, 6.7, 7.2, 7.7], (0.1,)),
+        "sustained_slowdown": (steady + [round(5.5 + i * 1.0, 6) for i in range(10)], (0.0,)),
+        "speed_up": (steady + [round(5.2 + i * 0.25, 6) for i in range(16)], (0.0,)),
+        "gap_before_baseline": (_steady(2.0) + [round(3.5 + i * 0.5, 6) for i in range(10)], (0.0,)),
+        "uneven_report_delay": (_steady(12.0), (0.0, 0.25)),
+        "long_gap_then_recover": (steady + [8.5, 9.0, 9.5, 10.0], (0.0,)),
+        "one_long_gap_keeps_baseline": (
+            steady_04 + [round(8.2 + i * 0.4, 6) for i in range(8)] + [12.0, 12.4, 12.8, 13.2], (0.0,)),
+        "long_gap_during_warmup": (
+            _steady(3.0, 0.4) + [round(5.5 + i * 0.4, 6) for i in range(10)] + [10.1, 10.5, 10.9, 11.3], (0.0,)),
+        "baseline_comes_back_down": (
+            _steady(5.0, 1.0) + [round(5.5 + i * 0.5, 6) for i in range(16)] + [14.0, 14.5, 15.0, 15.5], (0.0,)),
+        "slightly_late_then_fumble": (steady_04 + [5.4, 6.8, 7.2, 7.6, 8.0], (0.0,)),
+        "three_late_is_pace_change": (steady + [5.8, 6.6, 7.4, 7.9, 8.4, 8.9], (0.0,)),
+        "abrupt_slowdown_then_quicker": (steady_04 + [round(4.8 + 0.7 * k, 6) for k in range(1, 5)] + [8.1], (0.0,)),
+        "interrupt_keeps_baseline": (steady + ["interrupt", 6.2, 6.7, 7.2, 7.7], (0.0,)),
+        "interrupt_clears_pending": (steady + [6.2, "interrupt", 6.7, 7.2], (0.0,)),
+    }
+    out = {}
+    for name, (schedule, delays) in sequences.items():
+        state, rows, beat = ball_loss.initial_state(), [], 0
+        for item in schedule:
+            if item == "interrupt":
+                state = ball_loss.interrupt(state)
+                rows.append({"op": "interrupt", "expected": {"events": [], "state": asdict(state)}})
+                continue
+            t_s = round(item * fps) / fps  # on the frame grid, as metrics reports them
+            reported_t_s = t_s + delays[beat % len(delays)]
+            beat += 1
+            state, events = ball_loss.step(state, t_s, reported_t_s, CFG)
+            rows.append({"op": "beat", "t_s": t_s, "reported_t_s": reported_t_s,
+                         "expected": {"events": events, "state": asdict(state)}})
+        out[name] = rows
+    return {
+        "description": "ball_loss.step per beat (t_s, reported_t_s) and ball_loss.interrupt; "
+                       "each sequence starts from ball_loss.initial_state()",
+        "config": config_dict(CFG),
+        "sequences": out,
+    }
+
+
 # whole per-frame pipeline on a real clip --------------------------------------------------------
 
 def pipeline_vector() -> dict:
@@ -288,7 +351,8 @@ def main() -> None:
         names.append(f"metrics/{name}")
     write("filters", filter_vectors())
     write("search_step", search_vectors())
-    names += ["filters", "search_step"]
+    write("ball_loss", ball_loss_vectors())
+    names += ["filters", "search_step", "ball_loss"]
     if (Path("cache") / f"{PIPELINE_CLIP}.npz").exists():
         write(f"pipeline/{PIPELINE_CLIP}", pipeline_vector())
         names.append(f"pipeline/{PIPELINE_CLIP}")
