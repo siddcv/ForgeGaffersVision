@@ -3,6 +3,7 @@
 // behind the camera (the same newest-frame-only rule as src/live.py). See docs/PREPROCESSING.md.
 import AVFoundation
 import CoreMedia
+import UIKit
 
 final class CameraSource: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     /// Called on `queue` for every frame that arrives while the previous one is done.
@@ -37,6 +38,7 @@ final class CameraSource: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
         guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position) else {
             throw CameraError.noCamera
         }
+        Self.turnOffCenterStageOnIPad()
         let input = try AVCaptureDeviceInput(device: device)
         guard session.canAddInput(input) else { throw CameraError.cannotAdd }
         session.addInput(input)
@@ -67,6 +69,16 @@ final class CameraSource: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
         let dims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
         let (long, short) = (Int(max(dims.width, dims.height)), Int(min(dims.width, dims.height)))
         frameSize = (short, long)  // portrait
+    }
+
+    /// Center Stage (iPad front cameras) zooms and pans to follow the player, so the picture moves
+    /// with them and the ball and feet seem to move when they don't. Only on an iPad where it is on:
+    /// the app takes control of it (the Control Center toggle is then unavailable in this app) and
+    /// switches it off. The control mode must be .app before isCenterStageEnabled can be set.
+    private static func turnOffCenterStageOnIPad() {
+        guard UIDevice.current.userInterfaceIdiom == .pad, AVCaptureDevice.isCenterStageEnabled else { return }
+        AVCaptureDevice.centerStageControlMode = .app
+        AVCaptureDevice.isCenterStageEnabled = false
     }
 
     func start() {

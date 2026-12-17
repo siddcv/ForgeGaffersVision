@@ -144,9 +144,11 @@ final class LiveEngine: ObservableObject {
         }
     }
 
-    /// The START / CANCEL / STOP button (and the same for a tap on the summary's close).
+    /// The START / CANCEL / STOP button. START also closes the last drill's summary, so it does
+    /// not stay over the next drill; the summary's own Next drill button is dismissSummary.
     func buttonTapped() {
         guard let processor else { return }
+        if snapshot.phase == .ready { summary = nil }
         camera.queue.async { processor.buttonTapped() }
     }
 
