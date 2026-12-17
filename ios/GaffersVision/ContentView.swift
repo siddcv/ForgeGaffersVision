@@ -38,6 +38,13 @@ struct ContentView: View {
                     .background(.black.opacity(0.45))
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .padding(.bottom, 8)
+                    Toggle("Say \"Look up\" when head down", isOn: $engine.voiceOn)
+                        .font(.subheadline.bold()).foregroundStyle(.white)
+                        .frame(maxWidth: 320)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(.black.opacity(0.45))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .padding(.bottom, 8)
                 }
                 bottomBar
             }

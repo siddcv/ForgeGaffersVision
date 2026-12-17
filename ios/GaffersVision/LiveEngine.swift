@@ -109,8 +109,17 @@ final class LiveEngine: ObservableObject {
             camera.queue.async { processor.setDrillLength(length) }
         }
     }
+    /// Say "Look up" while the head is down during a drill (Voice.swift).
+    @Published var voiceOn = true {
+        didSet {
+            guard let processor else { return }
+            let on = voiceOn
+            camera.queue.async { processor.setVoiceOn(on) }
+        }
+    }
 
     private let camera = CameraSource()
+    private let voice = Voice()
     private var processor: Processor?
 
     func start() async {
@@ -128,6 +137,8 @@ final class LiveEngine: ObservableObject {
             }
             self.processor = processor
             processor.setDrillLength(drillLength)
+            processor.setVoiceOn(voiceOn)
+            processor.lookUp = { [voice] in DispatchQueue.main.async { voice.lookUp() } }
             camera.onFrame = { [processor] buffer, tS in processor.process(buffer, tS: tS) }
             try camera.configure(position: .front)
             camera.start()
@@ -158,6 +169,7 @@ final class LiveEngine: ObservableObject {
 /// Per-frame work, confined to the camera queue.
 final class Processor {
     var publish: ((Snapshot, DrillSummary?) -> Void)?
+    var lookUp: (() -> Void)?  // speaks "Look up" (on the main thread)
 
     private let cfg: Config
     private let pose: PoseDetector
@@ -175,6 +187,8 @@ final class Processor {
     private var lastFlash: [String: Double] = [:]
     private var headDown = false
     private var lastPitch: (tS: Double, deg: Double?)?  // the previous drill frame's pitch, for head-down time
+    private var voiceOn = true
+    private var lastLookUpS: Double?  // drill time of the last "Look up" in this head-down; nil while the head is up
     private var lastTS = 0.0
     private var procMs: [Double] = []  // this drill
     private var recentProc: [Double] = []  // last 30 frames, for the status line
@@ -190,6 +204,10 @@ final class Processor {
     /// Takes effect from the next START.
     func setDrillLength(_ length: DrillLength) {
         flow.drillS = length.seconds
+    }
+
+    func setVoiceOn(_ on: Bool) {
+        voiceOn = on
     }
 
     func buttonTapped() {
@@ -234,6 +252,7 @@ final class Processor {
             recenter.update(tS, bodyProblems(problems))
             if wasIn && !recenter.ready { counts.recenterWarnings += 1 }
             count(record, tUsed)
+            remindLookUp(tUsed)
             observeHeadPitch(record.headPitchDeg, tUsed)
             if record.ranFullFrame { counts.fullFrameRuns += 1 }
         }
@@ -248,6 +267,7 @@ final class Processor {
             lastFlash = [:]
             headDown = false
             lastPitch = nil
+            lastLookUpS = nil
             procMs = []
             Sounds.drillStart()
         }
@@ -281,6 +301,18 @@ final class Processor {
             default: break
             }
         }
+    }
+
+    /// "Look up" when the head_down event arrives (head down for headDownMinS), then every
+    /// VoiceSettings.repeatS while it stays down. A head_up starts over.
+    private func remindLookUp(_ tS: Double) {
+        guard voiceOn, headDown else {
+            lastLookUpS = nil
+            return
+        }
+        if let last = lastLookUpS, tS - last < VoiceSettings.repeatS { return }
+        lastLookUpS = tS
+        lookUp?()
     }
 
     /// Head-down time, as observe_head_pitch in develop's src/live.py: a known pitch stands for the
