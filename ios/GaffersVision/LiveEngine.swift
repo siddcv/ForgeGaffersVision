@@ -118,8 +118,16 @@ final class LiveEngine: ObservableObject {
         }
     }
 
+    /// Where the last "Look up" went (route, category, volume): shown on screen in debug builds only.
+    @Published private(set) var voiceStatus = ""
+
     private let camera = CameraSource()
     private let voice = Voice()
+
+    /// The Test voice button (debug builds only): says "Look up" now, outside a drill.
+    func testVoice() {
+        voice.lookUp()
+    }
     private var processor: Processor?
 
     func start() async {
@@ -139,6 +147,7 @@ final class LiveEngine: ObservableObject {
             processor.setDrillLength(drillLength)
             processor.setVoiceOn(voiceOn)
             processor.lookUp = { [voice] in DispatchQueue.main.async { voice.lookUp() } }
+            voice.onStatus = { [weak self] text in self?.voiceStatus = text }
             camera.onFrame = { [processor] buffer, tS in processor.process(buffer, tS: tS) }
             try camera.configure(position: .front)
             camera.start()

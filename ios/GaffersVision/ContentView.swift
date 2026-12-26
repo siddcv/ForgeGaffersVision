@@ -38,7 +38,12 @@ struct ContentView: View {
                     .background(.black.opacity(0.45))
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .padding(.bottom, 8)
-                    Toggle("Say \"Look up\" when head down", isOn: $engine.voiceOn)
+                    HStack {
+                        Toggle("Say \"Look up\"", isOn: $engine.voiceOn)
+                        #if DEBUG  // voice check while debugging; not in release builds
+                        Button("Test voice", action: engine.testVoice).buttonStyle(.bordered).tint(.white)
+                        #endif
+                    }
                         .font(.subheadline.bold()).foregroundStyle(.white)
                         .frame(maxWidth: 320)
                         .padding(.horizontal, 12).padding(.vertical, 6)
@@ -143,6 +148,9 @@ struct ContentView: View {
             VStack(alignment: .leading) {
                 Text(String(format: "%.0f fps  proc %.0f ms", s.fps, s.procMs))
                 Text(s.searching ? "SEARCH" : "TRACK")
+                #if DEBUG  // where the voice went (route, volume); not in release builds
+                if !engine.voiceStatus.isEmpty { Text(engine.voiceStatus) }
+                #endif
             }
             .font(.caption.monospaced()).foregroundStyle(.white.opacity(0.8))
             Spacer()
